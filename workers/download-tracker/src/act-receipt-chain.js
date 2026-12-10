@@ -158,8 +158,8 @@ export class ActReceiptChain {
     };
   }
 
-  importError(message) {
-    return Object.assign(new Error(message), { code: "ACT-IMPORT" });
+  importError(message, code = "ACT-IMPORT") {
+    return Object.assign(new Error(message), { code });
   }
 
   async kvGet(kv, key) {
@@ -171,12 +171,30 @@ export class ActReceiptChain {
   }
 
   async readKvList(kv) {
-    if (!kv || typeof kv.list !== "function") return;
-    try {
-      await kv.list({ prefix: ENTRY_PREFIX });
-    } catch {
-      throw this.importError("kv list failed");
+    if (!kv || typeof kv.list !== "function") return [];
+    const hashes = [];
+    let cursor = "";
+    for (let page = 0; page < 50; page++) {
+      let listed;
+      try {
+        const opts = { prefix: ENTRY_PREFIX };
+        if (cursor) opts.cursor = cursor;
+        listed = await kv.list(opts);
+      } catch {
+        throw this.importError("kv list failed");
+      }
+      const keys = listed && Array.isArray(listed.keys) ? listed.keys : [];
+      for (const item of keys) {
+        const name = typeof item === "string" ? item : item && item.name;
+        if (typeof name !== "string" || !name.startsWith(ENTRY_PREFIX)) continue;
+        const hash = name.slice(ENTRY_PREFIX.length);
+        if (hash) hashes.push(hash);
+      }
+      if (!listed || listed.list_complete !== false) return hashes;
+      if (!listed.cursor || String(listed.cursor) === cursor) throw this.importError("kv list failed");
+      cursor = String(listed.cursor);
     }
+    throw this.importError("kv list failed");
   }
 
   async readIndex(kv, key) {
@@ -186,9 +204,11 @@ export class ActReceiptChain {
     try {
       parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
     } catch {
-      throw this.importError("kv index unreadable");
+      throw this.importError("receipt index is corrupt and needs repair", "ACT-INDEX-CORRUPT");
     }
-    if (!Array.isArray(parsed)) throw this.importError("kv index unreadable");
+    if (!Array.isArray(parsed)) {
+      throw this.importError("receipt index is corrupt and needs repair", "ACT-INDEX-CORRUPT");
+    }
     return parsed.map((item) => String(item || "")).filter(Boolean);
   }
 
@@ -215,15 +235,26 @@ export class ActReceiptChain {
       isolated_imported: 0,
       damaged: [],
       refused: [],
+      orphans: [],
     };
   }
 
   async readLegacyKv() {
     const kv = this.env && this.env.DOWNLOADS;
     if (!kv || typeof kv.get !== "function") return { chain: [], isolated: [], report: this.emptyReport() };
-    await this.readKvList(kv);
+    const listedHashes = await this.readKvList(kv);
     const chainHashes = await this.readIndex(kv, CHAIN_KEY);
     const isolatedHashes = await this.readIndex(kv, ISOLATED_KEY);
+    const indexed = new Set([...chainHashes, ...isolatedHashes]);
+    if (!indexed.size && listedHashes.length) {
+      throw this.importError("receipt entries exist without an index");
+    }
+    const loaded = new Map();
+    for (const hash of new Set([...listedHashes, ...chainHashes, ...isolatedHashes])) {
+      const got = await this.readEntry(kv, hash);
+      if (got.reason === "missing") throw this.importError("kv entry missing");
+      loaded.set(hash, got);
+    }
     const report = {
       chain_listed: chainHashes.length,
       chain_imported: 0,
@@ -231,7 +262,13 @@ export class ActReceiptChain {
       isolated_imported: 0,
       damaged: [],
       refused: [],
+      orphans: [],
     };
+    for (const hash of listedHashes) {
+      if (indexed.has(hash)) continue;
+      const got = loaded.get(hash);
+      report.orphans.push({ hash, reason: got && got.reason ? got.reason : "unindexed" });
+    }
     const chain = [];
     let accept = true;
     let prev = null;
@@ -240,7 +277,8 @@ export class ActReceiptChain {
         report.refused.push({ hash, reason: "predecessor" });
         continue;
       }
-      const got = await this.readEntry(kv, hash);
+      const got = loaded.get(hash) || { reason: "missing" };
+      if (got.reason === "missing") throw this.importError("kv entry missing");
       if (got.reason) {
         report.damaged.push({ hash, reason: got.reason });
         accept = false;
@@ -256,7 +294,8 @@ export class ActReceiptChain {
     }
     const isolated = [];
     for (const hash of isolatedHashes) {
-      const got = await this.readEntry(kv, hash);
+      const got = loaded.get(hash) || { reason: "missing" };
+      if (got.reason === "missing") throw this.importError("kv entry missing");
       if (got.reason) {
         report.damaged.push({ hash, reason: got.reason });
         continue;
@@ -298,8 +337,8 @@ export class ActReceiptChain {
       return { ok: true };
     } catch (err) {
       this._hydrated = false;
-      if (err && err.code === "ACT-IMPORT") {
-        return { ok: false, code: "ACT-IMPORT", error: "receipt history unread" };
+      if (err && (err.code === "ACT-IMPORT" || err.code === "ACT-INDEX-CORRUPT")) {
+        return { ok: false, code: err.code, error: String(err.message || "receipt history unread") };
       }
       return { ok: false, code: "ACT-WRITE", error: "receipt chain unavailable" };
     }
@@ -314,6 +353,22 @@ export class ActReceiptChain {
     } catch {
       return null;
     }
+  }
+
+  applyReport(verified) {
+    const report = this.importReport();
+    verified.import_report = report;
+    const damaged = report && Array.isArray(report.damaged) ? report.damaged.length : 0;
+    const refused = report && Array.isArray(report.refused) ? report.refused.length : 0;
+    const orphans = report && Array.isArray(report.orphans) ? report.orphans.length : 0;
+    if (damaged || refused || orphans) {
+      verified.degraded = true;
+      verified.ok = false;
+      verified.errors = (verified.errors || []).concat(["import left damaged or refused rows"]);
+    } else {
+      verified.degraded = false;
+    }
+    return verified;
   }
 
   tx(fn) {
@@ -364,23 +419,23 @@ export class ActReceiptChain {
     if (op === "isolated") return { ok: true, rows: this.tx(() => this.readBodies(true)) };
     if (op === "get") return { ok: true, row: this.tx(() => this.readOne(body.key)) };
     if (op === "verify") {
-      return this.tx(() => {
-        const verified = this.verifyRows(this.readBodies(false));
-        verified.import_report = this.importReport();
-        return verified;
-      });
+      return this.tx(() => this.applyReport(this.verifyRows(this.readBodies(false))));
     }
     if (op === "tip") {
-      const verified = this.tx(() => this.verifyRows(this.readBodies(false)));
-      return {
-        ok: verified.ok,
-        spec: ACT_RECEIPT_SPEC,
-        schema: ACT_WIRE_SCHEMA,
-        hash: verified.tip,
-        tip: verified.tip,
-        entries: verified.entries,
-        errors: verified.errors,
-      };
+      return this.tx(() => {
+        const verified = this.applyReport(this.verifyRows(this.readBodies(false)));
+        return {
+          ok: verified.ok,
+          degraded: verified.degraded === true,
+          spec: ACT_RECEIPT_SPEC,
+          schema: ACT_WIRE_SCHEMA,
+          hash: verified.tip,
+          tip: verified.tip,
+          entries: verified.entries,
+          errors: verified.errors,
+          import_report: verified.import_report,
+        };
+      });
     }
     return { ok: false, code: "ACT-SCHEMA", error: "unknown chain op" };
   }
@@ -393,7 +448,7 @@ export class ActReceiptChain {
       const result = await this.enqueue(() => this.dispatch(op, body));
       const status = result && result.ok === false && (result.code === "ACT-SCHEMA" || result.code === "ACT-HASH-MISMATCH")
         ? 400
-        : result && result.ok === false && (result.code === "ACT-WRITE" || result.code === "ACT-IMPORT")
+        : result && result.ok === false && (result.code === "ACT-WRITE" || result.code === "ACT-IMPORT" || result.code === "ACT-INDEX-CORRUPT")
           ? 503
           : 200;
       return new Response(JSON.stringify(result), {

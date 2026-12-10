@@ -481,7 +481,7 @@ export async function handleReceipts(request, env) {
       return json({ ok: false, error: "JSON body required" }, 400);
     }
     const result = await appendActionReceipt(env, body);
-    const status = result.ok ? 200 : result.isolated ? 200 : (result.code === "ACT-WRITE" || result.code === "ACT-IMPORT" || result.code === "ACT-CHAIN-UNAVAILABLE" ? 503 : 400);
+    const status = result.ok ? 200 : result.isolated ? 200 : (result.code === "ACT-WRITE" || result.code === "ACT-IMPORT" || result.code === "ACT-INDEX-CORRUPT" || result.code === "ACT-CHAIN-UNAVAILABLE" ? 503 : 400);
     return json(result, status);
   }
 

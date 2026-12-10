@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ActReceiptChain, ACT_RECEIPTS_NAME } from "./act-receipt-chain.js";
-import { appendActionReceipt, listReceipts, verifyActionChain, ZERO } from "./action-receipts.js";
+import { appendActionReceipt, handleReceipts, listReceipts, verifyActionChain, ZERO } from "./action-receipts.js";
 
 function memoryKv(seed = {}) {
   const store = new Map(Object.entries(seed));
@@ -316,12 +316,138 @@ test("damaged legacy rows are counted and kept off the chain", async () => {
   assert.equal(linked.ok, true);
   assert.equal(linked.receipt.previous_hash, hashes[0]);
   const verify = await verifyActionChain(env);
-  assert.equal(verify.ok, true);
+  assert.equal(verify.ok, false);
+  assert.equal(verify.degraded, true);
   assert.equal(verify.entries, 2);
   assert.equal(verify.import_report.chain_listed, 3);
   assert.equal(verify.import_report.chain_imported, 1);
   assert.deepEqual(verify.import_report.damaged, [{ hash: hashes[1], reason: "damaged-json" }]);
   assert.deepEqual(verify.import_report.refused, [{ hash: hashes[2], reason: "predecessor" }]);
+});
+
+test("a refused predecessor marks verify degraded", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 2);
+  const stored = JSON.parse(kv.store.get("act_receipt:entry:" + hashes[1]));
+  stored.previous_hash = ZERO;
+  kv.store.set("act_receipt:entry:" + hashes[1], JSON.stringify(stored));
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, false);
+  assert.equal(verify.degraded, true);
+  assert.equal(verify.entries, 1);
+  assert.deepEqual(verify.import_report.damaged, []);
+  assert.deepEqual(verify.import_report.refused, [{ hash: hashes[1], reason: "predecessor" }]);
+});
+
+test("a null read of a listed entry stays retryable", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  let blanks = 1;
+  const flaky = {
+    async get(key) {
+      if (String(key).startsWith("act_receipt:entry:") && blanks > 0) {
+        blanks -= 1;
+        return null;
+      }
+      return kv.get(key);
+    },
+    async list() {
+      return {
+        keys: hashes.map((hash) => ({ name: "act_receipt:entry:" + hash })),
+        list_complete: true,
+      };
+    },
+  };
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, flaky), DOWNLOADS: flaky };
+  const refused = await appendActionReceipt(env, chainBody("Do not skip a blank read.", "The entry was missing."));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+  const linked = await appendActionReceipt(env, chainBody("Link after the entry reappears.", "Tip is the legacy end."));
+  assert.equal(linked.ok, true);
+  assert.equal(linked.receipt.previous_hash, hashes[2]);
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, true);
+  assert.equal(verify.degraded, false);
+  assert.equal(verify.entries, 4);
+});
+
+test("entry keys with a null index are not a new chain from zero", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  kv.store.delete("act_receipt:chain");
+  const storage = fakeChainStorage();
+  const paged = {
+    async get(key) { return kv.get(key); },
+    async list(opts) {
+      if (!opts || !opts.cursor) return { keys: [], list_complete: false, cursor: "page-2" };
+      return {
+        keys: hashes.map((hash) => ({ name: "act_receipt:entry:" + hash })),
+        list_complete: true,
+      };
+    },
+  };
+  const env = { ACT_RECEIPTS: chainNamespace(storage, paged), DOWNLOADS: paged };
+  const refused = await appendActionReceipt(env, {
+    ...chainBody("Do not chain from zero.", "Entries were already stored."),
+    previous_hash: ZERO,
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+  const again = await verifyActionChain(env);
+  assert.equal(again.ok, false);
+  assert.equal(again.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+});
+
+test("a corrupt index stays a repair error", async () => {
+  for (const bad of ["{", JSON.stringify({ not: "array" })]) {
+    const kv = memoryKv();
+    await seedLegacy(kv, 1);
+    kv.store.set("act_receipt:chain", bad);
+    const storage = fakeChainStorage();
+    const env = { ACT_RECEIPTS: chainNamespace(storage, kv), DOWNLOADS: kv };
+    const first = await appendActionReceipt(env, chainBody("Do not chain.", "The index is corrupt."));
+    assert.equal(first.ok, false);
+    assert.equal(first.code, "ACT-INDEX-CORRUPT");
+    assert.match(first.error, /corrupt/);
+    assert.match(first.error, /repair/);
+    assert.equal(storage.rows().length, 0);
+    assert.notEqual(storage.meta().get("hydrated"), "1");
+    const second = await appendActionReceipt(env, chainBody("Still do not chain.", "The index still needs repair."));
+    assert.equal(second.ok, false);
+    assert.equal(second.code, "ACT-INDEX-CORRUPT");
+    assert.match(second.error, /corrupt/);
+    assert.match(second.error, /needs repair/);
+    assert.equal(storage.rows().length, 0);
+  }
+});
+
+test("ACT-IMPORT from the append route is retryable 503", async () => {
+  const kv = memoryKv();
+  await seedLegacy(kv, 1);
+  const flaky = {
+    async get() { throw new Error("kv read failed"); },
+  };
+  const env = {
+    RECEIPT_APPEND_TOKEN: "token-1",
+    ACT_RECEIPTS: chainNamespace(fakeChainStorage(), flaky),
+    DOWNLOADS: flaky,
+  };
+  const res = await handleReceipts(new Request("https://www.azielcorpuslibrary.net/v1/receipts/append", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-aziel-receipt": "token-1" },
+    body: JSON.stringify(chainBody("Do not chain.", "The history was unread.")),
+  }), env);
+  assert.equal(res.status, 503);
+  const doc = await res.json();
+  assert.equal(doc.ok, false);
+  assert.equal(doc.code, "ACT-IMPORT");
 });
 
 test("the append queue does not overlap KV reads", async () => {
