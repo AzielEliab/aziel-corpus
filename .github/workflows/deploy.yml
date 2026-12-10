@@ -25,11 +25,11 @@ jobs:
         run: |
           echo "Skipping Actions deploy: CLOUDFLARE_API_TOKEN unset."
           echo "Primary deploy is Cursor/wrangler OAuth (Aziel Eliab)."
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: ${{ env.HAS_CF_TOKEN != '' }}
       - name: Deploy
         if: ${{ env.HAS_CF_TOKEN != '' }}
-        uses: cloudflare/wrangler-action@v3
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ac575a9b822bea2bed97d0ab73aed238

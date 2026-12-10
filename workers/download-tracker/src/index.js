@@ -5,6 +5,7 @@ import { isCrawlerRequest } from "./crawler.js";
 import { isInternalCachePath } from "./snapshot.js";
 // Durable Object class must be exported from the Worker entry (wrangler.toml HIT_COUNTERS).
 export { HitCounters } from "./hit-counters.js";
+export { ActReceiptChain } from "./act-receipt-chain.js";
 import { handleRuntimeRoot } from "./runtime-root.js";
 import { handleAuth, getSession } from "./auth.js";
 import { page, homeBody, homeSearchActive, streamLcpHtml } from "./ui.js";

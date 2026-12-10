@@ -7,7 +7,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { page } from "./ui.js";
 import { corsHeaders, json } from "./runtime.js";
-import { hashPayload } from "./ledger.js";
 import { CANON_HOST, HUB_PERSON_ID } from "./seo.js";
 import {
   CITE_RULE,
@@ -27,12 +26,22 @@ import {
   aggregateSubtreeHtml,
   listFiledReceipts,
 } from "./receipt-aggregate.js";
+import {
+  ACT_WIRE_SCHEMA,
+  RUNTIME_VERSION,
+  oneSentence,
+  sanitizeMeta,
+  planReceipt,
+  receiptHash,
+} from "./act-receipt-wire.js";
+import { actReceiptsBinding, actReceiptsCall } from "./act-receipt-chain.js";
+
+export { oneSentence, sanitizeMeta, RUNTIME_VERSION };
 
 export const RECEIPTS_SPEC = "ACT-RECEIPT-1.0";
 export const RECEIPTS_PATH = "/receipts";
 export const ZERO = "0".repeat(64);
 export const AUTHOR = "Aziel Eliab";
-export const RUNTIME_VERSION = "2.7.0";
 
 export const SISTER_SITES = Object.freeze([
   Object.freeze({ label: "azieleliab.com", origin: "https://www.azieleliab.com", path: "/receipts" }),
@@ -46,57 +55,12 @@ const SISTERS_KEY = "act_receipt:sisters";
 const ENTRY_PREFIX = "act_receipt:entry:";
 const ID_PREFIX = "act_receipt:id:";
 
-const META_DENY = new Set([
-  "user",
-  "email",
-  "ip",
-  "geo",
-  "lat",
-  "lon",
-  "latitude",
-  "longitude",
-  "address",
-  "cookie",
-  "cookies",
-  "token",
-  "tokens",
-  "legal_name",
-  "legalname",
-  "legal-name",
-  "device",
-  "location",
-]);
-
-const META_KEEP = ["surface", "path", "method", "status", "tool", "spec", "runtime_version", "event"];
-
 function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 
 function normPath(path) {
   return String(path || "").replace(/\/+$/, "") || "/";
-}
-
-export function oneSentence(text) {
-  const s = String(text || "").replace(/\s+/g, " ").trim();
-  if (!s) return "";
-  const m = s.match(/^.*?[.!?](?:\s|$)/);
-  return (m ? m[0] : s).trim();
-}
-
-export function sanitizeMeta(meta) {
-  const src = meta && typeof meta === "object" && !Array.isArray(meta) ? meta : {};
-  const out = {};
-  for (const [rawKey, value] of Object.entries(src)) {
-    const key = String(rawKey || "").trim();
-    if (!key || META_DENY.has(key.toLowerCase().replace(/[\s-]/g, "_"))) continue;
-    if (value == null || value === "") continue;
-    if (typeof value === "object") continue;
-    if (META_KEEP.includes(key) || !META_DENY.has(key.toLowerCase())) {
-      if (META_KEEP.includes(key)) out[key] = String(value);
-    }
-  }
-  return out;
 }
 
 export function shouldMint(method, path) {
@@ -140,18 +104,8 @@ function memIsolated() {
   return globalThis.__AZ_ACTION_ISOLATED;
 }
 
-function publicMeta(input) {
-  const clean = sanitizeMeta(input);
-  const meta = {
-    spec: RECEIPTS_SPEC,
-    runtime_version: String(clean.runtime_version || RUNTIME_VERSION),
-  };
-  if (clean.surface) meta.surface = String(clean.surface);
-  if (clean.path) meta.path = String(clean.path);
-  if (clean.method) meta.method = String(clean.method).toUpperCase();
-  if (clean.status != null && clean.status !== "") meta.status = String(clean.status);
-  if (clean.tool) meta.tool = String(clean.tool);
-  return meta;
+function emptyMeta() {
+  return { spec: RECEIPTS_SPEC, runtime_version: RUNTIME_VERSION };
 }
 
 function receiptId(hash) {
@@ -161,25 +115,20 @@ function receiptId(hash) {
 function toPublic(row) {
   if (!row) return null;
   const hash = String(row.hash || row.entry_hash || "");
-  return {
+  const out = {
     id: String(row.id || receiptId(hash)),
     hash,
     entry_hash: hash,
     previous_hash: String(row.previous_hash || ZERO),
-    action: String(row.action || ""),
+    action: String(row.action || row.request || ""),
     output: String(row.output || ""),
-    metadata: row.metadata && typeof row.metadata === "object" ? { ...row.metadata } : publicMeta({}),
+    metadata: row.metadata && typeof row.metadata === "object" ? { ...row.metadata } : emptyMeta(),
     isolated: row.isolated ? true : undefined,
   };
-}
-
-function hashReceipt(fields) {
-  return hashPayload({
-    action: fields.action,
-    output: fields.output,
-    metadata: fields.metadata,
-    previous_hash: fields.previous_hash,
-  });
+  if (row.schema) out.schema = String(row.schema);
+  if (row.request) out.request = String(row.request);
+  if (row.event && typeof row.event === "object" && !Array.isArray(row.event)) out.event = { ...row.event };
+  return out;
 }
 
 async function readJson(store, key, fallback) {
@@ -192,7 +141,24 @@ async function readJson(store, key, fallback) {
   }
 }
 
+function chainUnavailable(routed) {
+  return {
+    ok: false,
+    code: (routed && routed.code) || "ACT-CHAIN-UNAVAILABLE",
+    error: (routed && routed.error) || "receipt chain unavailable",
+    spec: RECEIPTS_SPEC,
+    entries: 0,
+    tip: ZERO,
+    errors: ["receipt chain unavailable"],
+  };
+}
+
 async function loadChainRows(env) {
+  if (actReceiptsBinding(env)) {
+    const routed = await actReceiptsCall(env, "chain", {});
+    if (!routed || routed.ok === false) throw Object.assign(new Error("receipt chain unavailable"), { code: "ACT-CHAIN-UNAVAILABLE" });
+    return (routed.rows || []).map(toPublic).filter(Boolean);
+  }
   const store = kv(env);
   if (!store) return memChain().map(toPublic).filter(Boolean);
   const hashes = await readJson(store, CHAIN_KEY, []);
@@ -205,6 +171,13 @@ async function loadChainRows(env) {
 }
 
 async function loadIsolatedRows(env) {
+  if (actReceiptsBinding(env)) {
+    const routed = await actReceiptsCall(env, "isolated", {});
+    if (!routed || routed.ok === false) {
+      throw Object.assign(new Error("receipt chain unavailable"), { code: "ACT-CHAIN-UNAVAILABLE" });
+    }
+    return (routed.rows || []).map(toPublic).filter(Boolean);
+  }
   const store = kv(env);
   if (!store) return memIsolated().map(toPublic).filter(Boolean);
   const hashes = await readJson(store, ISOLATED_KEY, []);
@@ -216,6 +189,9 @@ async function loadIsolatedRows(env) {
   return rows;
 }
 
+// Fallback when ACT_RECEIPTS is not bound. Production appends go through
+// ActReceiptChain (one row per receipt, one transaction). This index write is
+// serialized in-process only.
 async function persistReceipt(env, receipt, isolated) {
   const store = kv(env);
   if (!store) {
@@ -236,37 +212,49 @@ async function chainTip(env) {
   return rows.length ? rows[rows.length - 1].hash : ZERO;
 }
 
-export async function appendActionReceipt(env, body) {
-  const src = body && typeof body === "object" ? body : {};
-  const action = oneSentence(src.action);
-  const output = oneSentence(src.output);
-  if (!action || !output) return { ok: false, error: "action and output are required" };
-  const metadata = publicMeta({
-    surface: src.surface,
-    path: src.path,
-    method: src.method,
-    status: src.status,
-    tool: src.tool,
-    runtime_version: src.runtime_version,
-    ...(src.metadata && typeof src.metadata === "object" ? src.metadata : {}),
-  });
+let localTail = Promise.resolve();
+
+function enqueueLocal(fn) {
+  const run = localTail.then(fn, fn);
+  localTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function appendLocal(env, body) {
   const tip = await chainTip(env);
-  const claimed = String(src.previous_hash || tip || ZERO);
-  const isolated = claimed !== tip;
-  const previous_hash = isolated ? claimed : tip;
-  const hash = hashReceipt({ action, output, metadata, previous_hash });
-  const receipt = {
-    id: receiptId(hash),
-    hash,
-    entry_hash: hash,
-    previous_hash,
-    action,
-    output,
-    metadata,
-    isolated: isolated || undefined,
+  const planned = planReceipt(body, tip, { runtimeVersion: RUNTIME_VERSION });
+  if (!planned.ok) return planned;
+  const existing = await getReceipt(env, planned.hash);
+  if (existing) {
+    return {
+      ok: !existing.isolated,
+      isolated: !!existing.isolated,
+      replay: true,
+      hash: existing.hash,
+      schema: existing.schema,
+      receipt: existing,
+    };
+  }
+  await persistReceipt(env, planned.stored, planned.isolated);
+  return {
+    ok: !planned.isolated,
+    isolated: !!planned.isolated,
+    hash: planned.hash,
+    schema: planned.stored.schema,
+    receipt: toPublic(planned.stored),
   };
-  await persistReceipt(env, receipt, isolated);
-  return { ok: !isolated, isolated, receipt: toPublic(receipt) };
+}
+
+async function appendViaDo(env, body) {
+  const routed = await actReceiptsCall(env, "append", { body });
+  if (!routed) return chainUnavailable();
+  if (routed.receipt) routed.receipt = toPublic(routed.receipt);
+  return routed;
+}
+
+export async function appendActionReceipt(env, body) {
+  if (actReceiptsBinding(env)) return appendViaDo(env, body);
+  return enqueueLocal(() => appendLocal(env, body));
 }
 
 export async function listReceipts(env, limit = 50) {
@@ -280,6 +268,13 @@ export async function listReceipts(env, limit = 50) {
 export async function getReceipt(env, key) {
   const want = String(key || "").trim();
   if (!want) return null;
+  if (actReceiptsBinding(env)) {
+    const routed = await actReceiptsCall(env, "get", { key: want });
+    if (!routed || routed.ok === false) {
+      throw Object.assign(new Error("receipt chain unavailable"), { code: (routed && routed.code) || "ACT-CHAIN-UNAVAILABLE" });
+    }
+    return routed.row ? toPublic(routed.row) : null;
+  }
   const store = kv(env);
   if (store) {
     if (want.startsWith("AZACT-")) {
@@ -297,6 +292,11 @@ export async function getReceipt(env, key) {
 }
 
 export async function verifyActionChain(env) {
+  if (actReceiptsBinding(env)) {
+    const routed = await actReceiptsCall(env, "verify", {});
+    if (!routed || routed.ok == null) return chainUnavailable(routed);
+    return routed;
+  }
   const rows = await loadChainRows(env);
   const errors = [];
   let expectedPrev = ZERO;
@@ -308,12 +308,7 @@ export async function verifyActionChain(env) {
     if (String(row.previous_hash) !== expectedPrev) {
       errors.push("previous_hash mismatch at " + (row.hash || i));
     }
-    const recomputed = hashReceipt({
-      action: row.action,
-      output: row.output,
-      metadata: row.metadata,
-      previous_hash: row.previous_hash,
-    });
+    const recomputed = receiptHash(row);
     if (recomputed !== row.hash && recomputed !== row.entry_hash) {
       errors.push("entry_hash mismatch at " + (row.hash || i));
     }
@@ -486,7 +481,20 @@ export async function handleReceipts(request, env) {
       return json({ ok: false, error: "JSON body required" }, 400);
     }
     const result = await appendActionReceipt(env, body);
-    return json(result, result.ok ? 200 : result.isolated ? 200 : 400);
+    const status = result.ok ? 200 : result.isolated ? 200 : (result.code === "ACT-WRITE" || result.code === "ACT-CHAIN-UNAVAILABLE" ? 503 : 400);
+    return json(result, status);
+  }
+
+  if ((method === "GET" || method === "HEAD") && path === "/v1/receipts/tip") {
+    const verify = await verifyActionChain(env);
+    return json({
+      spec: RECEIPTS_SPEC,
+      schema: ACT_WIRE_SCHEMA,
+      hash: verify.tip || ZERO,
+      tip: verify.tip || ZERO,
+      entries: Number(verify.entries) || 0,
+      ok: verify.ok === true,
+    }, verify.ok ? 200 : 409);
   }
 
   if (method !== "GET" && method !== "HEAD") {
