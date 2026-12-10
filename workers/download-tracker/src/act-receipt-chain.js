@@ -3,8 +3,9 @@
  *
  * Requests to this object run one at a time. Each append inserts one row inside
  * transactionSync, so a crash rolls the row back and concurrent appends cannot
- * drop a chain reference. Historical KV rows are copied in once, then left as
- * they were. Author: Aziel Eliab.
+ * drop a chain reference. Historical KV rows are copied in once. A KV read or
+ * list error leaves that copy unfinished and refuses appends until a later
+ * request reads the history. Author: Aziel Eliab.
  */
 import { planReceipt, receiptHash, ACT_RECEIPT_SPEC, ACT_WIRE_SCHEMA, ZERO_HASH } from "./act-receipt-wire.js";
 
@@ -157,38 +158,114 @@ export class ActReceiptChain {
     };
   }
 
-  async readLegacyList(kv, key) {
+  importError(message) {
+    return Object.assign(new Error(message), { code: "ACT-IMPORT" });
+  }
+
+  async kvGet(kv, key) {
     try {
-      const raw = await kv.get(key);
-      if (!raw) return [];
-      const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-      return Array.isArray(parsed) ? parsed.map((item) => String(item || "")).filter(Boolean) : [];
+      return await kv.get(key);
     } catch {
-      return [];
+      throw this.importError("kv read failed");
     }
   }
 
-  async readLegacyEntries(kv, hashes) {
-    const out = [];
-    for (const hash of hashes) {
-      try {
-        const raw = await kv.get(ENTRY_PREFIX + hash);
-        if (!raw) continue;
-        const row = typeof raw === "string" ? JSON.parse(raw) : raw;
-        if (row && row.hash) out.push(row);
-      } catch {
-        /* skip a damaged historical row */
-      }
+  async readKvList(kv) {
+    if (!kv || typeof kv.list !== "function") return;
+    try {
+      await kv.list({ prefix: ENTRY_PREFIX });
+    } catch {
+      throw this.importError("kv list failed");
     }
-    return out;
+  }
+
+  async readIndex(kv, key) {
+    const raw = await this.kvGet(kv, key);
+    if (raw == null || raw === "") return [];
+    let parsed;
+    try {
+      parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    } catch {
+      throw this.importError("kv index unreadable");
+    }
+    if (!Array.isArray(parsed)) throw this.importError("kv index unreadable");
+    return parsed.map((item) => String(item || "")).filter(Boolean);
+  }
+
+  async readEntry(kv, hash) {
+    const raw = await this.kvGet(kv, ENTRY_PREFIX + hash);
+    if (raw == null || raw === "") return { hash, reason: "missing" };
+    let row;
+    try {
+      row = typeof raw === "string" ? JSON.parse(raw) : raw;
+    } catch {
+      return { hash, reason: "damaged-json" };
+    }
+    if (!row || typeof row !== "object" || Array.isArray(row) || String(row.hash || "") !== hash) {
+      return { hash, reason: "hash-mismatch" };
+    }
+    return { hash, row };
+  }
+
+  emptyReport() {
+    return {
+      chain_listed: 0,
+      chain_imported: 0,
+      isolated_listed: 0,
+      isolated_imported: 0,
+      damaged: [],
+      refused: [],
+    };
   }
 
   async readLegacyKv() {
     const kv = this.env && this.env.DOWNLOADS;
-    if (!kv || typeof kv.get !== "function") return { chain: [], isolated: [] };
-    const chain = await this.readLegacyEntries(kv, await this.readLegacyList(kv, CHAIN_KEY));
-    const isolated = await this.readLegacyEntries(kv, await this.readLegacyList(kv, ISOLATED_KEY));
-    return { chain, isolated };
+    if (!kv || typeof kv.get !== "function") return { chain: [], isolated: [], report: this.emptyReport() };
+    await this.readKvList(kv);
+    const chainHashes = await this.readIndex(kv, CHAIN_KEY);
+    const isolatedHashes = await this.readIndex(kv, ISOLATED_KEY);
+    const report = {
+      chain_listed: chainHashes.length,
+      chain_imported: 0,
+      isolated_listed: isolatedHashes.length,
+      isolated_imported: 0,
+      damaged: [],
+      refused: [],
+    };
+    const chain = [];
+    let accept = true;
+    let prev = null;
+    for (const hash of chainHashes) {
+      if (!accept) {
+        report.refused.push({ hash, reason: "predecessor" });
+        continue;
+      }
+      const got = await this.readEntry(kv, hash);
+      if (got.reason) {
+        report.damaged.push({ hash, reason: got.reason });
+        accept = false;
+        continue;
+      }
+      if (prev != null && String(got.row.previous_hash) !== prev) {
+        report.refused.push({ hash, reason: "predecessor" });
+        accept = false;
+        continue;
+      }
+      chain.push(got.row);
+      prev = String(got.row.hash);
+    }
+    const isolated = [];
+    for (const hash of isolatedHashes) {
+      const got = await this.readEntry(kv, hash);
+      if (got.reason) {
+        report.damaged.push({ hash, reason: got.reason });
+        continue;
+      }
+      isolated.push(got.row);
+    }
+    report.chain_imported = chain.length;
+    report.isolated_imported = isolated.length;
+    return { chain, isolated, report };
   }
 
   async importKvIfNeeded() {
@@ -214,12 +291,28 @@ export class ActReceiptChain {
           seq += 1;
           this.insertRow(seq, row, 1);
         }
+        this.metaSet("import_report", JSON.stringify(imported.report));
         this.metaSet("hydrated", "1");
       });
       this._hydrated = true;
       return { ok: true };
-    } catch {
+    } catch (err) {
+      this._hydrated = false;
+      if (err && err.code === "ACT-IMPORT") {
+        return { ok: false, code: "ACT-IMPORT", error: "receipt history unread" };
+      }
       return { ok: false, code: "ACT-WRITE", error: "receipt chain unavailable" };
+    }
+  }
+
+  importReport() {
+    const raw = this.metaGet("import_report");
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch {
+      return null;
     }
   }
 
@@ -270,7 +363,13 @@ export class ActReceiptChain {
     if (op === "chain") return { ok: true, rows: this.tx(() => this.readBodies(false)) };
     if (op === "isolated") return { ok: true, rows: this.tx(() => this.readBodies(true)) };
     if (op === "get") return { ok: true, row: this.tx(() => this.readOne(body.key)) };
-    if (op === "verify") return this.tx(() => this.verifyRows(this.readBodies(false)));
+    if (op === "verify") {
+      return this.tx(() => {
+        const verified = this.verifyRows(this.readBodies(false));
+        verified.import_report = this.importReport();
+        return verified;
+      });
+    }
     if (op === "tip") {
       const verified = this.tx(() => this.verifyRows(this.readBodies(false)));
       return {
@@ -294,7 +393,7 @@ export class ActReceiptChain {
       const result = await this.enqueue(() => this.dispatch(op, body));
       const status = result && result.ok === false && (result.code === "ACT-SCHEMA" || result.code === "ACT-HASH-MISMATCH")
         ? 400
-        : result && result.ok === false && result.code === "ACT-WRITE"
+        : result && result.ok === false && (result.code === "ACT-WRITE" || result.code === "ACT-IMPORT")
           ? 503
           : 200;
       return new Response(JSON.stringify(result), {
