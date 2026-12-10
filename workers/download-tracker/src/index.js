@@ -1,4 +1,5 @@
 import { handleRuntimeApi, corsHeaders, json, LIMITATION } from "./runtime.js";
+import { LLMS_TXT } from "./llmsText.js";
 import { isQuotaError, isTransientOverload, quotaResponse } from "./quota.js";
 import { bumpCounters, readCounters } from "./counters.js";
 import { isCrawlerRequest } from "./crawler.js";
@@ -872,7 +873,7 @@ async function handleFetch(request, env, ctx) {
       const outlet = await readOutletState(env);
       const stamp = await resolveRuntimeCiteStamp(env);
       const sot = outlet && outlet.cite && outlet.cite.sot;
-      return crawlResponse(request, llmsDoc(LIMITATION, survival, stamp, sot, buildStamp(env)), MIME.plain, { "Cache-Control": seoCache, ...corsHeaders() });
+      return crawlResponse(request, LLMS_TXT, MIME.plain, { "Cache-Control": seoCache, ...corsHeaders() });
     }
     if (isReadMethod(request.method) && (crawlPath === "/ai.txt" || crawlPath === "/.well-known/ai.txt")) {
       const outlet = await readOutletState(env);
