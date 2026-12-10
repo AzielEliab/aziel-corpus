@@ -171,7 +171,7 @@ export class ActReceiptChain {
   }
 
   async readKvList(kv) {
-    if (!kv || typeof kv.list !== "function") return [];
+    if (!kv || typeof kv.list !== "function") throw this.importError("kv list unavailable");
     const hashes = [];
     let cursor = "";
     for (let page = 0; page < 50; page++) {
@@ -227,6 +227,27 @@ export class ActReceiptChain {
     return { hash, row };
   }
 
+  refuseEntriesPastTip(chainHashes, listedHashes, loaded) {
+    if (!chainHashes.length) return;
+    const inChain = new Set(chainHashes);
+    const tip = chainHashes[chainHashes.length - 1];
+    const seen = new Set([tip]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const hash of listedHashes) {
+        if (inChain.has(hash) || seen.has(hash)) continue;
+        const got = loaded.get(hash);
+        const prev = got && got.row ? String(got.row.previous_hash || "") : "";
+        if (prev && seen.has(prev)) {
+          seen.add(hash);
+          grew = true;
+        }
+      }
+    }
+    if (seen.size > 1) throw this.importError("receipt index is missing chain entries past the tip");
+  }
+
   emptyReport() {
     return {
       chain_listed: 0,
@@ -245,16 +266,24 @@ export class ActReceiptChain {
     const listedHashes = await this.readKvList(kv);
     const chainHashes = await this.readIndex(kv, CHAIN_KEY);
     const isolatedHashes = await this.readIndex(kv, ISOLATED_KEY);
-    const indexed = new Set([...chainHashes, ...isolatedHashes]);
-    if (!indexed.size && listedHashes.length) {
-      throw this.importError("receipt entries exist without an index");
+    const listedSet = new Set(listedHashes);
+    for (const hash of [...chainHashes, ...isolatedHashes]) {
+      if (!listedSet.has(hash)) throw this.importError("kv list incomplete");
     }
+    const isolatedSet = new Set(isolatedHashes);
+    if (!chainHashes.length) {
+      for (const hash of listedHashes) {
+        if (!isolatedSet.has(hash)) throw this.importError("receipt entries exist without a chain index");
+      }
+    }
+    const indexed = new Set([...chainHashes, ...isolatedHashes]);
     const loaded = new Map();
     for (const hash of new Set([...listedHashes, ...chainHashes, ...isolatedHashes])) {
       const got = await this.readEntry(kv, hash);
       if (got.reason === "missing") throw this.importError("kv entry missing");
       loaded.set(hash, got);
     }
+    this.refuseEntriesPastTip(chainHashes, listedHashes, loaded);
     const report = {
       chain_listed: chainHashes.length,
       chain_imported: 0,

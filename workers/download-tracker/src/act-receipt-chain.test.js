@@ -1,7 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ActReceiptChain, ACT_RECEIPTS_NAME } from "./act-receipt-chain.js";
+import { ActReceiptChain, ACT_RECEIPTS_NAME, actReceiptsCall } from "./act-receipt-chain.js";
 import { appendActionReceipt, handleReceipts, listReceipts, verifyActionChain, ZERO } from "./action-receipts.js";
+
+function listEntryPage(store) {
+  const keys = [];
+  for (const key of store.keys()) {
+    if (String(key).startsWith("act_receipt:entry:")) keys.push({ name: String(key) });
+  }
+  return { keys, list_complete: true };
+}
 
 function memoryKv(seed = {}) {
   const store = new Map(Object.entries(seed));
@@ -9,6 +17,7 @@ function memoryKv(seed = {}) {
     store,
     async get(key) { return store.has(key) ? store.get(key) : null; },
     async put(key, value) { store.set(key, String(value)); },
+    async list() { return listEntryPage(store); },
   };
 }
 
@@ -21,6 +30,7 @@ function yieldingKv() {
       await new Promise((resolve) => setImmediate(resolve));
       store.set(key, String(value));
     },
+    async list() { return listEntryPage(store); },
   };
 }
 
@@ -260,7 +270,7 @@ test("a failed KV read leaves import unfinished and refuses the append", async (
       }
       return kv.get(key);
     },
-    async list() { return { keys: [] }; },
+    async list() { return listEntryPage(kv.store); },
   };
   const storage = fakeChainStorage();
   const env = { ACT_RECEIPTS: chainNamespace(storage, flaky), DOWNLOADS: flaky };
@@ -289,7 +299,7 @@ test("a failed KV list leaves import unfinished and refuses the append", async (
         fails -= 1;
         throw new Error("kv list failed");
       }
-      return { keys: [] };
+      return listEntryPage(kv.store);
     },
   };
   const storage = fakeChainStorage();
@@ -464,6 +474,7 @@ test("the append queue does not overlap KV reads", async () => {
       return store.has(key) ? store.get(key) : null;
     },
     async put() { throw new Error("kv put during chain append"); },
+    async list() { return listEntryPage(store); },
   };
   const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
   const results = await Promise.all([
@@ -479,4 +490,265 @@ test("the append queue does not overlap KV reads", async () => {
   const verify = await verifyActionChain(env);
   assert.equal(verify.ok, true);
   assert.equal(verify.entries, 2);
+});
+
+function entryName(hash) {
+  return "act_receipt:entry:" + hash;
+}
+
+async function chainStatus(env, body) {
+  const ns = env.ACT_RECEIPTS;
+  const res = await ns.get(ns.idFromName(ACT_RECEIPTS_NAME)).fetch("https://act-receipts/append", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ op: "append", body }),
+  });
+  return { status: res.status, doc: await res.json() };
+}
+
+test("N7: a null chain index with an isolated hash does not chain from zero", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  kv.store.delete("act_receipt:chain");
+  kv.store.set("act_receipt:isolated", JSON.stringify([hashes[0]]));
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, kv), DOWNLOADS: kv };
+  const refused = await appendActionReceipt(env, {
+    ...chainBody("Do not chain from zero.", "The chain index was null."),
+    previous_hash: ZERO,
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+});
+
+test("N4b: a truncated chain prefix is not extended", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  kv.store.set("act_receipt:chain", JSON.stringify(hashes.slice(0, 1)));
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, kv), DOWNLOADS: kv };
+  const refused = await appendActionReceipt(env, {
+    ...chainBody("Do not extend the short tip.", "Later entries are already listed."),
+    previous_hash: hashes[0],
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, false);
+  assert.equal(verify.code, "ACT-IMPORT");
+});
+
+test("N5: an entry past the indexed tip is not an orphan", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  kv.store.set("act_receipt:chain", JSON.stringify(hashes.slice(0, 2)));
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, kv), DOWNLOADS: kv };
+  const refused = await appendActionReceipt(env, {
+    ...chainBody("Do not fork from the short tip.", "The next entry is already listed."),
+    previous_hash: hashes[1],
+  });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+  assert.equal(storage.meta().get("import_report"), undefined);
+});
+
+test("a multi-page listing imports the whole chain", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  const cursors = [];
+  const paged = {
+    async get(key) { return kv.get(key); },
+    async list(opts) {
+      const cursor = opts && opts.cursor ? opts.cursor : "";
+      cursors.push(cursor);
+      const names = hashes.map((hash) => ({ name: entryName(hash) }));
+      if (!cursor) return { keys: names.slice(0, 1), list_complete: false, cursor: "page-2" };
+      return { keys: names.slice(1), list_complete: true };
+    },
+  };
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), paged), DOWNLOADS: paged };
+  const linked = await appendActionReceipt(env, chainBody("Link the full listed chain.", "The tip is the third legacy row."));
+  assert.equal(linked.ok, true);
+  assert.equal(linked.receipt.previous_hash, hashes[2]);
+  assert.deepEqual(cursors, ["", "page-2"]);
+  const listed = (await listReceipts(env, 10)).slice().reverse();
+  assert.deepEqual(listed.map((row) => row.hash), [hashes[0], hashes[1], hashes[2], linked.receipt.hash]);
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, true);
+  assert.equal(verify.entries, 4);
+  assert.equal(verify.tip, linked.receipt.hash);
+});
+
+test("a repeated list cursor does not finish the import", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  let calls = 0;
+  const stuck = {
+    async get(key) { return kv.get(key); },
+    async list() {
+      calls += 1;
+      if (calls === 1) return { keys: [{ name: entryName(hashes[0]) }], list_complete: false, cursor: "again" };
+      if (calls === 2) return { keys: hashes.slice(1).map((hash) => ({ name: entryName(hash) })), list_complete: false, cursor: "again" };
+      return { keys: hashes.map((hash) => ({ name: entryName(hash) })), list_complete: true };
+    },
+  };
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, stuck), DOWNLOADS: stuck };
+  const refused = await appendActionReceipt(env, chainBody("Do not import a loop.", "The cursor repeated."));
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.ok(calls < 5);
+});
+
+test("a list page without a cursor does not finish the import", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  let calls = 0;
+  const stuck = {
+    async get(key) { return kv.get(key); },
+    async list() {
+      calls += 1;
+      if (calls === 1) return { keys: [{ name: entryName(hashes[0]) }], list_complete: false };
+      return { keys: hashes.map((hash) => ({ name: entryName(hash) })), list_complete: true };
+    },
+  };
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, stuck), DOWNLOADS: stuck };
+  const refused = await appendActionReceipt(env, chainBody("Do not import a short page.", "The cursor was missing."));
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.equal(calls, 1);
+});
+
+test("a listing longer than the page cap does not finish the import", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 1);
+  let calls = 0;
+  const long = {
+    async get(key) { return kv.get(key); },
+    async list() {
+      calls += 1;
+      if (calls < 51) return { keys: [], list_complete: false, cursor: "p" + calls };
+      return { keys: [{ name: entryName(hashes[0]) }], list_complete: true };
+    },
+  };
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, long), DOWNLOADS: long };
+  const refused = await appendActionReceipt(env, chainBody("Do not walk every page.", "The listing did not finish."));
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.equal(calls, 50);
+});
+
+test("keys outside the entry prefix are not chain hashes", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  const mixed = {
+    async get(key) { return kv.get(key); },
+    async list() {
+      return {
+        keys: [
+          ...hashes.map((hash) => ({ name: entryName(hash) })),
+          { name: "act_receipt:id:not-an-entry" },
+        ],
+        list_complete: true,
+      };
+    },
+  };
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), mixed), DOWNLOADS: mixed };
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, true);
+  assert.equal(verify.degraded, false);
+  assert.equal(verify.entries, 3);
+  assert.deepEqual(verify.import_report.orphans, []);
+});
+
+test("a disconnected orphan is loaded and marks verify degraded", async () => {
+  const kv = memoryKv();
+  await seedLegacy(kv, 1);
+  const orphan = "ab".repeat(32);
+  kv.store.set(entryName(orphan), "{");
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, false);
+  assert.equal(verify.degraded, true);
+  assert.deepEqual(verify.import_report.orphans, [{ hash: orphan, reason: "damaged-json" }]);
+  assert.deepEqual(verify.import_report.damaged, []);
+  assert.equal(verify.entries, 1);
+});
+
+test("one damaged indexed row marks verify degraded", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 1);
+  kv.store.set(entryName(hashes[0]), "{");
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, false);
+  assert.equal(verify.degraded, true);
+  assert.equal(verify.entries, 0);
+  assert.deepEqual(verify.import_report.damaged, [{ hash: hashes[0], reason: "damaged-json" }]);
+  assert.deepEqual(verify.import_report.refused, []);
+});
+
+test("the tip report keeps degraded when rows were left off the chain", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 1);
+  kv.store.set(entryName(hashes[0]), "{");
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
+  const tip = await actReceiptsCall(env, "tip", {});
+  assert.equal(tip.ok, false);
+  assert.equal(tip.degraded, true);
+  assert.deepEqual(tip.import_report.damaged, [{ hash: hashes[0], reason: "damaged-json" }]);
+});
+
+test("verify and tip refuse when the KV listing is unavailable", async () => {
+  const kv = memoryKv();
+  await seedLegacy(kv, 3);
+  const unlistable = {
+    async get(key) { return kv.get(key); },
+  };
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, unlistable), DOWNLOADS: unlistable };
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, false);
+  assert.equal(verify.code, "ACT-IMPORT");
+  const tip = await actReceiptsCall(env, "tip", {});
+  assert.equal(tip.ok, false);
+  assert.equal(tip.code, "ACT-IMPORT");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+});
+
+test("the chain object maps import failures to 503", async () => {
+  const kv = memoryKv();
+  await seedLegacy(kv, 1);
+  const unread = {
+    async get() { throw new Error("kv read failed"); },
+    async list() { return listEntryPage(kv.store); },
+  };
+  const unreadEnv = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), unread), DOWNLOADS: unread };
+  const imported = await chainStatus(unreadEnv, chainBody("Do not chain.", "The read failed."));
+  assert.equal(imported.status, 503);
+  assert.equal(imported.doc.code, "ACT-IMPORT");
+  kv.store.set("act_receipt:chain", "{");
+  const corruptEnv = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
+  const corrupt = await chainStatus(corruptEnv, chainBody("Do not chain.", "The index is corrupt."));
+  assert.equal(corrupt.status, 503);
+  assert.equal(corrupt.doc.code, "ACT-INDEX-CORRUPT");
+  assert.match(corrupt.doc.error, /corrupt/);
+  assert.match(corrupt.doc.error, /repair/);
+  const http = await handleReceipts(new Request("https://www.azielcorpuslibrary.net/v1/receipts/append", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-aziel-receipt": "token-1" },
+    body: JSON.stringify(chainBody("Do not chain.", "The index is corrupt.")),
+  }), { ...corruptEnv, RECEIPT_APPEND_TOKEN: "token-1" });
+  assert.equal(http.status, 503);
+  assert.equal((await http.json()).code, "ACT-INDEX-CORRUPT");
 });
