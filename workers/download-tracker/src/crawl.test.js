@@ -11,6 +11,8 @@ import {
   sitemapRecordsXml,
   collectSitemapRecords,
   rssXml,
+  atomDocument,
+  jsonFeedDocument,
   RSS_PATH,
   mcpDiscovery,
   citeDoc,
@@ -885,9 +887,12 @@ const HOST_FOR_TEST = "https://www.azielcorpuslibrary.net";
 
 test("robots.txt and ai.txt: every AI bot named once in one group; no repeated Allow: / lines (audit 2026-10-22)", async () => {
   const { robotsTxt, aiTxt, botAllows } = await import("./crawl.js");
-  for (const [name, txt] of [["robots", robotsTxt()], ["ai", aiTxt("limitation", null)]]) {
-    const allowRoot = txt.split("\n").filter((l) => l === "Allow: /").length;
-    assert.equal(allowRoot, 2, name + ": one Allow: / for *, one for the named-bot group");
+  const { KNOWLEDGE_BOTS } = await import("./knowledge-access.js");
+  const ai = aiTxt("limitation", null);
+  const robots = robotsTxt();
+  assert.equal(ai.split("\n").filter((l) => l === "Allow: /").length, 2, "ai: one Allow: / for *, one for the named-bot group");
+  assert.equal(robots.split("\n").filter((l) => l === "Allow: /").length, 2 + KNOWLEDGE_BOTS.length, "robots: * group, AI group, plus one explicit group per knowledge bot");
+  for (const [name, txt] of [["robots", robots], ["ai", ai]]) {
     let run = 0;
     for (const l of txt.split("\n")) { run = l === "Allow: /" ? run + 1 : 0; assert.ok(run < 2, name + ": consecutive duplicate Allow: /"); }
     for (const bot of AI_BOTS) {
@@ -903,6 +908,17 @@ test("robots.txt and ai.txt: every AI bot named once in one group; no repeated A
   const g = botAllows();
   assert.equal(g.filter((l) => l === "Allow: /").length, 1);
   assert.equal(g.filter((l) => l.startsWith("User-agent: ")).length, new Set(AI_BOTS.map((b) => b.toLowerCase())).size);
+  assert.deepEqual(robots.split("\n").filter((l) => l.startsWith("Disallow:")), [
+    "Disallow: /logout",
+    "Disallow: /login",
+    "Disallow: /signup",
+    "Disallow: /search?",
+    "Disallow: /*?q=",
+    "Disallow: /*?query=",
+    "Disallow: /*&q=",
+    "Disallow: /api/",
+    "Disallow: /admin/",
+  ]);
 });
 
 test("sitemap.xml: runtime JSON API mirror (/runtime/v1/*, /v1/runtime.json) is not listed; pages stay (audit 2026-10-22)", async () => {
@@ -1015,6 +1031,23 @@ test("rss.xml is one item per upload permalink and pubDate is the stored upload 
   assert.match(headMeta({ title: "Home", path: "/" }), /rel="alternate" href="https:\/\/www\.azielcorpuslibrary\.net\/rss\.xml" type="application\/rss\+xml" title="Aziel Digital Library uploads"/);
   assert.equal(citeDoc().rss, H + RSS_PATH);
   assert.match(llmsDoc("limit"), new RegExp(H.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + RSS_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  const atom = await atomDocument(env);
+  const jsonFeed = await jsonFeedDocument(env);
+  assert.match(atom.body, /<feed xmlns="http:\/\/www\.w3\.org\/2005\/Atom">/);
+  assert.equal((atom.body.match(/<entry>/g) || []).length, 3);
+  assert.match(atom.body, new RegExp("<link href=\"" + H + "/aziellibrary/cockroachdoctrine\" rel=\"alternate\"/>"));
+  assert.match(atom.body, /<author><name>Aziel Eliab<\/name><\/author>/);
+  assert.doesNotMatch(atom.body, /Ada/);
+  assert.match(atom.body, /Soil &amp; &lt;Roots&gt;/);
+  const parsed = JSON.parse(jsonFeed.body);
+  assert.equal(parsed.version, "https://jsonfeed.org/version/1.1");
+  assert.equal(parsed.items.length, 3);
+  assert.equal(parsed.items[0].url, H + "/aziellibrary/cockroachdoctrine");
+  assert.equal(parsed.items[1].title, "Soil & <Roots>");
+  assert.equal(parsed.items[0].authors[0].name, "Aziel Eliab");
+  assert.equal(parsed.items[1].authors, undefined);
+  assert.equal(parsed.items[0].date_published, "2026-09-01T13:02:00.000Z");
+  assert.equal(parsed.items[2].url, H + "/azielcorpus/usersubmitted/dated-in-d1");
 });
 
 test("rss feed link stays in the head and out of the visible footer and body", async () => {

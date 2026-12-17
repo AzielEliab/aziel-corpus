@@ -64,7 +64,11 @@ export const MIRAGEGRID_DOWNLOAD = "https://miragegrid-download-tracker.vibelock
 
 export const SURVIVAL_SEO_PATHS = Object.freeze([
   "/cite.json",
+  "/cite.bib",
+  "/cite.csl.json",
   "/llms.txt",
+  "/llms-full.txt",
+  "/index.md",
   "/ai.txt",
   "/who-is-aziel-eliab.txt",
   "/who-is",

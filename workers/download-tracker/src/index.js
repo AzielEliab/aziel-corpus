@@ -13,7 +13,24 @@ import { page, homeBody, homeSearchActive, streamLcpHtml } from "./ui.js";
 import { filmTheaterHtml, libraryHubRedirect, LIBRARY_HUB_PATH } from "./film.js";
 import { peekMeshDualCounts } from "./mesh.js";
 import { handleHosted } from "./hosted.js";
-import { robotsTxt, sitemapXml, sitemapIndexXml, sitemapRecordsXml, rssDocument, RSS_PATH, citeDoc, llmsDoc, aiTxt, humansTxt, mcpDiscovery, isReadMethod, crawlResponse, MIME, isIndexNowKeyPath, indexNowKeyBody } from "./crawl.js";
+import { robotsTxt, sitemapXml, sitemapIndexXml, sitemapRecordsXml, rssDocument, atomDocument, jsonFeedDocument, RSS_PATH, ATOM_PATH, JSON_FEED_PATH, citeDoc, llmsDoc, aiTxt, humansTxt, mcpDiscovery, isReadMethod, crawlResponse, MIME, isIndexNowKeyPath, indexNowKeyBody } from "./crawl.js";
+import {
+  prefersMarkdown,
+  libraryBibTeX,
+  libraryCsl,
+  llmsFullText,
+  corpusCardsForLlms,
+  tdmrepBody,
+  TDMREP_PATH,
+  TDMREP_TYPE,
+  CITE_BIB_PATH,
+  CITE_CSL_PATH,
+  LLMS_FULL_PATH,
+  INDEX_MD_PATH,
+  BIBTEX_TYPE,
+  CSL_TYPE,
+  MARKDOWN_TYPE,
+} from "./knowledge-access.js";
 import { resolveRuntimeCiteStamp } from "./runtime-cite-stamp.js";
 import { buildStamp } from "./build-stamp.js";
 import { applyHtmlSecurity } from "./html-security.js";
@@ -428,6 +445,37 @@ async function indexHtml(env, request, signed, ctx) {
   }), { signed: session, path: LIBRARY_HUB_PATH, kind: "search", views: stats.views || 0, downloads: stats.downloads || 0, nodes: mesh.unknown ? null : mesh.nodes, liveNodes: mesh.unknown ? null : mesh.liveNodes, nodesUnknown: mesh.unknown === true, donateStrip: false });
 }
 
+async function canonicalLlmsBody(env, survival) {
+  const live = survival === undefined
+    ? (isSurvivalSeoPath("/llms.txt") ? await fetchLiveSurvival(env) : null)
+    : survival;
+  const outlet = await readOutletState(env);
+  const stamp = await resolveRuntimeCiteStamp(env);
+  const sot = outlet && outlet.cite && outlet.cite.sot;
+  return LLMS_IDENTITY_PREFIX + llmsDoc(LIMITATION, live, stamp, sot, buildStamp(env));
+}
+
+function feedGateResponse(e) {
+  if (isQuotaError(e) || isTransientOverload(e)) throw e;
+  if (e && e.code === "RSS_GATE_UNAVAILABLE") {
+    return new Response(JSON.stringify({
+      ok: false,
+      error: "temporarily unavailable: upload feed shelf check failed",
+      code: "RSS_GATE_UNAVAILABLE",
+      author: "Aziel Eliab",
+    }, null, 2), {
+      status: 503,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Retry-After": "30",
+        "Cache-Control": "no-store",
+        ...corsHeaders(),
+      },
+    });
+  }
+  throw e;
+}
+
 function llmsTxt() {
   return `# Aziel Digital Library v2.7.0
 
@@ -652,7 +700,17 @@ async function handleFetch(request, env, ctx) {
           headers: { Location: hub, "Cache-Control": "no-store", ...corsHeaders() },
         });
       }
-      const htmlHeaders = { "Cache-Control": HTML_CACHE_CONTROL, "X-Robots-Tag": "index, follow, max-image-preview:large", ...corsHeaders() };
+      const vary = { Vary: "Accept" };
+      if (prefersMarkdown(request.headers.get("Accept"))) {
+        const markdown = await canonicalLlmsBody(env);
+        return crawlResponse(request, markdown, MARKDOWN_TYPE, {
+          "Cache-Control": SEO_CACHE_CONTROL,
+          "X-Robots-Tag": "index, follow",
+          ...vary,
+          ...corsHeaders(),
+        });
+      }
+      const htmlHeaders = { "Cache-Control": HTML_CACHE_CONTROL, "X-Robots-Tag": "index, follow, max-image-preview:large", ...vary, ...corsHeaders() };
       if (request.method === "HEAD") {
         return crawlResponse(request, "", "text/html; charset=utf-8", htmlHeaders);
       }
@@ -804,37 +862,23 @@ async function handleFetch(request, env, ctx) {
         },
       });
     }
-    if (isReadMethod(request.method) && crawlPath === RSS_PATH) {
+    if (isReadMethod(request.method) && (crawlPath === RSS_PATH || crawlPath === ATOM_PATH || crawlPath === JSON_FEED_PATH)) {
+      const feedKind = crawlPath === ATOM_PATH ? "atom" : (crawlPath === JSON_FEED_PATH ? "json" : "rss");
       let feed;
       try {
-        feed = await rssDocument(env);
+        feed = feedKind === "atom" ? await atomDocument(env) : (feedKind === "json" ? await jsonFeedDocument(env) : await rssDocument(env));
       } catch (e) {
-        if (isQuotaError(e) || isTransientOverload(e)) throw e;
-        if (e && e.code === "RSS_GATE_UNAVAILABLE") {
-          return new Response(JSON.stringify({
-            ok: false,
-            error: "temporarily unavailable: upload feed shelf check failed",
-            code: "RSS_GATE_UNAVAILABLE",
-            author: "Aziel Eliab",
-          }, null, 2), {
-            status: 503,
-            headers: {
-              "Content-Type": "application/json; charset=utf-8",
-              "Retry-After": "30",
-              "Cache-Control": "no-store",
-              ...corsHeaders(),
-            },
-          });
-        }
-        throw e;
+        return feedGateResponse(e);
       }
+      const selfType = feedKind === "atom" ? "application/atom+xml" : (feedKind === "json" ? "application/feed+json" : "application/rss+xml");
       const headers = {
         "Cache-Control": SEO_CACHE_CONTROL,
         ...corsHeaders(),
-        Link: "<https://www.azielcorpuslibrary.net" + RSS_PATH + ">; rel=\"self\"; type=\"application/rss+xml\"",
+        Link: "<https://www.azielcorpuslibrary.net" + crawlPath + ">; rel=\"self\"; type=\"" + selfType + "\"",
       };
       if (feed.lastModified) headers["Last-Modified"] = feed.lastModified;
-      return crawlResponse(request, feed.body, MIME.rss, headers);
+      const type = feedKind === "atom" ? MIME.atom : (feedKind === "json" ? MIME.jsonFeed : MIME.rss);
+      return crawlResponse(request, feed.body, type, headers);
     }
     if (isReadMethod(request.method) && crawlPath === "/sitemap.xml") {
       const xml = await sitemapXml(env);
@@ -850,10 +894,20 @@ async function handleFetch(request, env, ctx) {
     if (isReadMethod(request.method) && (crawlPath === "/mcp.json" || crawlPath === "/.well-known/mcp.json")) {
       return crawlResponse(request, JSON.stringify(mcpDiscovery(), null, 2), MIME.json, { "Cache-Control": SEO_CACHE_CONTROL, ...corsHeaders() });
     }
-    if (isReadMethod(request.method) && crawlPath === "/cite.json") {
+    if (isReadMethod(request.method) && (crawlPath === "/cite.json" || crawlPath === CITE_BIB_PATH || crawlPath === CITE_CSL_PATH)) {
       const outlet = await readOutletState(env);
       const stamp = await resolveRuntimeCiteStamp(env);
-      return crawlResponse(request, JSON.stringify(citeDoc(survival, outlet && outlet.cite, stamp, buildStamp(env)), null, 2), MIME.json, { "Cache-Control": seoCache, ...corsHeaders() });
+      const cite = citeDoc(survival, outlet && outlet.cite, stamp, buildStamp(env));
+      if (crawlPath === CITE_BIB_PATH) {
+        return crawlResponse(request, libraryBibTeX(cite), BIBTEX_TYPE, { "Cache-Control": seoCache, ...corsHeaders() });
+      }
+      if (crawlPath === CITE_CSL_PATH) {
+        return crawlResponse(request, JSON.stringify(libraryCsl(cite), null, 2) + "\n", CSL_TYPE, { "Cache-Control": seoCache, ...corsHeaders() });
+      }
+      return crawlResponse(request, JSON.stringify(cite, null, 2), MIME.json, { "Cache-Control": seoCache, ...corsHeaders() });
+    }
+    if (isReadMethod(request.method) && crawlPath === TDMREP_PATH) {
+      return crawlResponse(request, tdmrepBody(), TDMREP_TYPE, { "Cache-Control": SEO_CACHE_CONTROL, ...corsHeaders() });
     }
     if (isReadMethod(request.method) && crawlPath === "/bridge.json") {
       return crawlResponse(request, JSON.stringify(bridgeDoc(), null, 2), MIME.json, { "Cache-Control": SEO_CACHE_CONTROL, ...corsHeaders() });
@@ -870,11 +924,16 @@ async function handleFetch(request, env, ctx) {
         return crawlResponse(request, identity.body, identity.type, { "Cache-Control": seoCache, ...corsHeaders() });
       }
     }
-    if (isReadMethod(request.method) && crawlPath === "/llms.txt") {
-      const outlet = await readOutletState(env);
-      const stamp = await resolveRuntimeCiteStamp(env);
-      const sot = outlet && outlet.cite && outlet.cite.sot;
-      return crawlResponse(request, LLMS_IDENTITY_PREFIX + llmsDoc(LIMITATION, survival, stamp, sot, buildStamp(env)), MIME.plain, { "Cache-Control": seoCache, ...corsHeaders() });
+    if (isReadMethod(request.method) && (crawlPath === "/llms.txt" || crawlPath === LLMS_FULL_PATH || crawlPath === INDEX_MD_PATH)) {
+      const llms = await canonicalLlmsBody(env, survival);
+      if (crawlPath === INDEX_MD_PATH) {
+        return crawlResponse(request, llms, MARKDOWN_TYPE, { "Cache-Control": seoCache, Vary: "Accept", ...corsHeaders() });
+      }
+      if (crawlPath === LLMS_FULL_PATH) {
+        const packed = await readPackedIndex(env).catch(() => null);
+        return crawlResponse(request, llmsFullText(llms, corpusCardsForLlms(env, packed)), MIME.plain, { "Cache-Control": seoCache, ...corsHeaders() });
+      }
+      return crawlResponse(request, llms, MIME.plain, { "Cache-Control": seoCache, ...corsHeaders() });
     }
     if (isReadMethod(request.method) && (crawlPath === "/ai.txt" || crawlPath === "/.well-known/ai.txt")) {
       const outlet = await readOutletState(env);

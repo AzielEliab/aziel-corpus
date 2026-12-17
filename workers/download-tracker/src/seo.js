@@ -42,6 +42,7 @@ import {
   livePublicDoor,
   livePublicDoorsPlain,
 } from "./public-doors.js";
+import { feedAlternateLinks, pageCitationMeta } from "./knowledge-access.js";
 
 export { FURNACE_NAME, FURNACE_HOME, FURNACE_AZIEL, UNSEAL_OFFICIAL, RUNTIME_HOME, DOORS_PATH, AI_WELL_KNOWN_PATH, LIVE_PUBLIC_DOORS };
 
@@ -843,6 +844,7 @@ export function headMeta(opts) {
     linkRel("alternate", "/runtime/llms.txt", " type=" + Q + "text/plain" + Q + " title=" + Q + "Runtime llms.txt" + Q),
     linkRel("alternate", "/runtime/cite.json", " type=" + Q + "application/json" + Q + " title=" + Q + "Runtime cite.json" + Q),
     linkRel("alternate", CANON_HOST + "/rss.xml", " type=" + Q + "application/rss+xml" + Q + " title=" + Q + "Aziel Digital Library uploads" + Q),
+    feedAlternateLinks(),
     linkRel("sitemap", "/sitemap.xml"),
     linkRel("sitemap", "/sitemap-index.xml"),
     linkRel("service", "/runtime/v1/fraggate", " title=" + Q + "FragGate" + Q),
@@ -859,9 +861,13 @@ export function headMeta(opts) {
     const id = String(opts.work.record_id);
     tags.push(
       linkRel("alternate", "/record/" + id + "/llms.txt", " type=" + Q + "text/plain" + Q + " title=" + Q + "llms.txt" + Q),
-      linkRel("alternate", "/record/" + id + "/cite.json", " type=" + Q + "application/json" + Q + " title=" + Q + "cite.json" + Q)
+      linkRel("alternate", "/record/" + id + "/cite.json", " type=" + Q + "application/json" + Q + " title=" + Q + "cite.json" + Q),
+      linkRel("alternate", "/record/" + id + "/cite.bib", " type=" + Q + "application/x-bibtex" + Q + " title=" + Q + "cite.bib" + Q),
+      linkRel("alternate", "/record/" + id + "/cite.csl.json", " type=" + Q + "application/vnd.citationstyles.csl+json" + Q + " title=" + Q + "cite.csl.json" + Q)
     );
   }
+  const citation = pageCitationMeta(opts, url);
+  if (citation) tags.push(citation);
   if (opts.includeJsonLd !== false) tags.push(jsonLdScript(opts));
   return tags.join("");
 }
