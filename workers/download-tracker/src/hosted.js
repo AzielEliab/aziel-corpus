@@ -262,6 +262,8 @@ async function servePaperPage(request, env, ctx, signed, row, { permalink = "", 
       keywords: row.keywords,
       domain: row.domain,
       content_sha256: row.content_sha256,
+      content_type: loaded.contentType || row.content_type,
+      filename: row.filename,
       content: String(loaded.text || row.snippet || row.body || "").replace(/\s+/g, " ").trim().slice(0, 400),
     },
   });
