@@ -5,6 +5,7 @@
  * Author: Aziel Eliab.
  */
 import { CANON_HOST, HUB_PERSON_ID, websiteNode, siteFooterHtml, AZIEL_HANDLES_PATH } from "./seo.js";
+import { marginKeyScript, marginMarkHtml } from "./margin-marks.js";
 import { personNode } from "./identity.js";
 import { VOYNICH_LABEL, VOYNICH_PATH } from "./voynich-housing.js";
 import { RECEIPTS_TAB_LABEL, RECEIPTS_TAB_PATH } from "./receipt-aggregate.js";
@@ -25,6 +26,7 @@ const HASH_TO_HUB = {
   "upload-anonymous": LIBRARY_HUB_PATH + "#upload-anonymous",
   signup: LIBRARY_HUB_PATH + "#signup",
   aziel: AZIEL_HANDLES_PATH,
+  margin: "/margin",
 };
 
 /** Library filters on / belong on the hub. Bare / stays the film. */
@@ -146,10 +148,12 @@ function filmGateHtml() {
     </nav>
     <p class="close-line">If the files hold, the name was never the point.</p>
     <p class="download"><a href="${FILM_SRC}" download="aziel-corpus-the-record.mp4">Download the film</a></p>
+    ${marginMarkHtml("film")}
   </section>
 </main>
 ${siteFooterHtml()}
-<script>(function(){var v=document.querySelector(".theater video.film");if(!v)return;v.addEventListener("play",function(){var s=v.closest(".stage");if(s)s.classList.add("is-playing");});})();</script>`;
+<script>(function(){var v=document.querySelector(".theater video.film");if(!v)return;v.addEventListener("play",function(){var s=v.closest(".stage");if(s)s.classList.add("is-playing");});})();</script>
+${marginKeyScript()}`;
 }
 
 function theaterHashScript() {
