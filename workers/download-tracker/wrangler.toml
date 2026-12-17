@@ -55,6 +55,18 @@ class_name = "HitCounters"
 tag = "v1"
 new_sqlite_classes = ["HitCounters"]
 
+# Public action-receipt chain. One object serializes appends and commits each
+# row in a SQLite transaction, so concurrent writers cannot drop a reference
+# and a failed write leaves the chain unchanged. Same SQLite Durable Object
+# kind as HitCounters. Historical KV rows are copied in once.
+[[durable_objects.bindings]]
+name = "ACT_RECEIPTS"
+class_name = "ActReceiptChain"
+
+[[migrations]]
+tag = "v2-act-receipts"
+new_sqlite_classes = ["ActReceiptChain"]
+
 # Optional named cloudflared frontend (TUN-WP-0.1). When unset, this Worker is standby.
 # TUNNEL_ORIGIN = "https://library-front.example.internal"
 # OPERATOR_TOKEN is a Wrangler secret — never commit it. No public IP allowlist.
