@@ -1,5 +1,6 @@
 import { isOperator } from "./library.js";
 import { LIBRARY_HUB_PATH } from "./film.js";
+import { marginShelfHtml } from "./margin-marks.js";
 import { shelfScoreState } from "./zsolver.js";
 import {
   headMeta,
@@ -881,6 +882,7 @@ ${homeChrome ? statbarClockScript() : ""}
 <div class="wrap">
 ${showDonate ? donateStripHtml() : ""}
 ${body}
+${marginShelfHtml(path)}
 ${showEco ? ecosystemBlockHtml() : ""}</div>${jeevesFabHtml()}${(scripts||[]).map((src)=>"<script src=\""+esc(src)+"\" defer></script>").join("")}${zoomScript}${sigilNavScript()}${jsonLdScript(metaOpts)}</body></html>`;
 }
 
