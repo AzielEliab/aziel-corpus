@@ -146,3 +146,7 @@ Use `--gazetteer-profile full` or `AZIEL_GAZETTEER_PROFILE=full` if you want the
 ## OCR reliability (v2.6.1)
 Image and scanned-PDF OCR are not considered ready merely because executables exist. On first master launch, Aziel verifies Tesseract against a bundled raster image and verifies Poppler + Tesseract against a bundled image-only PDF. If either test fails, setup remains incomplete and can be repaired from **Intelligence**. Files already preserved 
 while OCR was unavailable appear under **Pending OCR** and can be reprocessed from their immutable originals without re-uploading them.
+
+## Constellation
+
+`/constellation` draws filed records as a board. Hubs and lines come from the domain, subject, and keyword fields already stored on those records (the same paths as `/tree`). A line is labeled shared domain, shared subject, or shared tag. Links are never invented. `/` stays the film. `/search` and Ask Jeeves stay as they are.
