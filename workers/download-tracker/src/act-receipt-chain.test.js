@@ -526,37 +526,42 @@ test("N7: a null chain index with an isolated hash does not chain from zero", as
 test("N4b: a truncated chain prefix is not extended", async () => {
   const kv = memoryKv();
   const hashes = await seedLegacy(kv, 3);
+  const kept = hashes.map((hash) => kv.store.get(entryName(hash)));
   kv.store.set("act_receipt:chain", JSON.stringify(hashes.slice(0, 1)));
-  const storage = fakeChainStorage();
-  const env = { ACT_RECEIPTS: chainNamespace(storage, kv), DOWNLOADS: kv };
-  const refused = await appendActionReceipt(env, {
-    ...chainBody("Do not extend the short tip.", "Later entries are already listed."),
-    previous_hash: hashes[0],
-  });
-  assert.equal(refused.ok, false);
-  assert.equal(refused.code, "ACT-IMPORT");
-  assert.equal(storage.rows().length, 0);
-  assert.notEqual(storage.meta().get("hydrated"), "1");
+  const index = kv.store.get("act_receipt:chain");
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
+  const linked = await appendActionReceipt(env, chainBody("Link the copied tip.", "The short index is not the tip."));
+  assert.equal(linked.ok, true);
+  assert.equal(linked.receipt.previous_hash, hashes[2]);
   const verify = await verifyActionChain(env);
-  assert.equal(verify.ok, false);
-  assert.equal(verify.code, "ACT-IMPORT");
+  assert.equal(verify.ok, true);
+  assert.equal(verify.degraded, false);
+  assert.equal(verify.entries, 4);
+  assert.deepEqual(verify.import_report.adopted, hashes.slice(1));
+  assert.deepEqual(verify.import_report.orphans, []);
+  assert.equal(verify.import_report.chain_listed, 1);
+  assert.equal(verify.import_report.chain_imported, 3);
+  assert.equal(kv.store.get("act_receipt:chain"), index);
+  hashes.forEach((hash, i) => assert.equal(kv.store.get(entryName(hash)), kept[i]));
 });
 
 test("N5: an entry past the indexed tip is not an orphan", async () => {
   const kv = memoryKv();
   const hashes = await seedLegacy(kv, 3);
+  const kept = kv.store.get(entryName(hashes[2]));
   kv.store.set("act_receipt:chain", JSON.stringify(hashes.slice(0, 2)));
-  const storage = fakeChainStorage();
-  const env = { ACT_RECEIPTS: chainNamespace(storage, kv), DOWNLOADS: kv };
-  const refused = await appendActionReceipt(env, {
-    ...chainBody("Do not fork from the short tip.", "The next entry is already listed."),
-    previous_hash: hashes[1],
-  });
-  assert.equal(refused.ok, false);
-  assert.equal(refused.code, "ACT-IMPORT");
-  assert.equal(storage.rows().length, 0);
-  assert.notEqual(storage.meta().get("hydrated"), "1");
-  assert.equal(storage.meta().get("import_report"), undefined);
+  const index = kv.store.get("act_receipt:chain");
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
+  const linked = await appendActionReceipt(env, chainBody("Link the copied tip.", "The leftover stays on the chain."));
+  assert.equal(linked.ok, true);
+  assert.equal(linked.receipt.previous_hash, hashes[2]);
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, true);
+  assert.equal(verify.entries, 4);
+  assert.deepEqual(verify.import_report.adopted, [hashes[2]]);
+  assert.deepEqual(verify.import_report.orphans, []);
+  assert.equal(kv.store.get("act_receipt:chain"), index);
+  assert.equal(kv.store.get(entryName(hashes[2])), kept);
 });
 
 test("a multi-page listing imports the whole chain", async () => {
@@ -713,15 +718,18 @@ test("verify and tip refuse when the KV listing is unavailable", async () => {
   await seedLegacy(kv, 3);
   const unlistable = {
     async get(key) { return kv.get(key); },
+    list: null,
   };
   const storage = fakeChainStorage();
   const env = { ACT_RECEIPTS: chainNamespace(storage, unlistable), DOWNLOADS: unlistable };
   const verify = await verifyActionChain(env);
   assert.equal(verify.ok, false);
   assert.equal(verify.code, "ACT-IMPORT");
+  assert.equal(verify.error, "kv list unavailable");
   const tip = await actReceiptsCall(env, "tip", {});
   assert.equal(tip.ok, false);
   assert.equal(tip.code, "ACT-IMPORT");
+  assert.equal(tip.error, "kv list unavailable");
   assert.equal(storage.rows().length, 0);
   assert.notEqual(storage.meta().get("hydrated"), "1");
 });
@@ -751,4 +759,152 @@ test("the chain object maps import failures to 503", async () => {
   }), { ...corruptEnv, RECEIPT_APPEND_TOKEN: "token-1" });
   assert.equal(http.status, 503);
   assert.equal((await http.json()).code, "ACT-INDEX-CORRUPT");
+});
+
+test("a finished list that omits an indexed entry is refused as incomplete", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  const kept = hashes.map((hash) => kv.store.get(entryName(hash)));
+  let listed = 0;
+  const partial = {
+    async get(key) { return kv.get(key); },
+    async list() {
+      listed += 1;
+      return {
+        keys: [hashes[0], hashes[2]].map((hash) => ({ name: entryName(hash) })),
+        list_complete: true,
+      };
+    },
+  };
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, partial), DOWNLOADS: partial };
+  const refused = await appendActionReceipt(env, chainBody("Do not trust a short list.", "The middle entry was omitted."));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(refused.error, "kv list incomplete");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+  assert.ok(listed >= 1);
+  hashes.forEach((hash, i) => assert.equal(kv.store.get(entryName(hash)), kept[i]));
+});
+
+test("a hashed crash leftover is copied and the append is not 503", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 2);
+  const kept = kv.store.get(entryName(hashes[1]));
+  kv.store.set("act_receipt:chain", JSON.stringify([hashes[0]]));
+  const index = kv.store.get("act_receipt:chain");
+  const env = {
+    RECEIPT_APPEND_TOKEN: "token-1",
+    ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv),
+    DOWNLOADS: kv,
+  };
+  const res = await handleReceipts(new Request("https://www.azielcorpuslibrary.net/v1/receipts/append", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-aziel-receipt": "token-1" },
+    body: JSON.stringify(chainBody("Link the copied leftover.", "The entry bytes stay in KV.")),
+  }), env);
+  assert.equal(res.status, 200);
+  const doc = await res.json();
+  assert.equal(doc.ok, true);
+  assert.equal(doc.receipt.previous_hash, hashes[1]);
+  assert.equal(kv.store.get(entryName(hashes[1])), kept);
+  assert.equal(kv.store.get("act_receipt:chain"), index);
+});
+
+test("a forked crash leftover stays 503 and the entry bytes stay", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 1);
+  const savedIndex = kv.store.get("act_receipt:chain");
+  const left = await appendActionReceipt({ DOWNLOADS: kv }, chainBody("Left leftover.", "Stored left."));
+  assert.equal(left.ok, true);
+  kv.store.set("act_receipt:chain", savedIndex);
+  const right = await appendActionReceipt({ DOWNLOADS: kv }, chainBody("Right leftover.", "Stored right."));
+  assert.equal(right.ok, true);
+  kv.store.set("act_receipt:chain", savedIndex);
+  const leftBytes = kv.store.get(entryName(left.receipt.hash));
+  const rightBytes = kv.store.get(entryName(right.receipt.hash));
+  const storage = fakeChainStorage();
+  const env = {
+    RECEIPT_APPEND_TOKEN: "token-1",
+    ACT_RECEIPTS: chainNamespace(storage, kv),
+    DOWNLOADS: kv,
+  };
+  const res = await handleReceipts(new Request("https://www.azielcorpuslibrary.net/v1/receipts/append", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-aziel-receipt": "token-1" },
+    body: JSON.stringify(chainBody("Do not choose a side.", "Both leftovers remain.")),
+  }), env);
+  assert.equal(res.status, 503);
+  const doc = await res.json();
+  assert.equal(doc.ok, false);
+  assert.equal(doc.code, "ACT-IMPORT");
+  assert.equal(doc.error, "receipt entries past the tip fork and cannot be repaired without choosing a side");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+  assert.equal(kv.store.get("act_receipt:chain"), savedIndex);
+  assert.equal(kv.store.get(entryName(left.receipt.hash)), leftBytes);
+  assert.equal(kv.store.get(entryName(right.receipt.hash)), rightBytes);
+  assert.equal(hashes.length, 1);
+});
+
+test("a continuation that does not hash stays 503 and its bytes stay", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 2);
+  kv.store.set("act_receipt:chain", JSON.stringify([hashes[0]]));
+  const row = JSON.parse(kv.store.get(entryName(hashes[1])));
+  row.output = "Changed output that must stay as stored.";
+  const tampered = JSON.stringify(row);
+  kv.store.set(entryName(hashes[1]), tampered);
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, kv), DOWNLOADS: kv };
+  const refused = await appendActionReceipt(env, chainBody("Do not rewrite the leftover.", "The bytes do not hash."));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(refused.error, "a receipt past the tip does not hash and cannot be repaired without rewriting its bytes");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+  assert.equal(kv.store.get(entryName(hashes[1])), tampered);
+});
+
+test("a continuation is not copied onto an incomplete indexed prefix", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 3);
+  const extra = await appendActionReceipt({ DOWNLOADS: kv }, chainBody("Tail after a damaged prefix.", "Still listed."));
+  assert.equal(extra.ok, true);
+  kv.store.set("act_receipt:chain", JSON.stringify(hashes));
+  kv.store.set(entryName(hashes[1]), "{");
+  const tailBytes = kv.store.get(entryName(extra.receipt.hash));
+  const damaged = kv.store.get(entryName(hashes[1]));
+  const storage = fakeChainStorage();
+  const env = { ACT_RECEIPTS: chainNamespace(storage, kv), DOWNLOADS: kv };
+  const refused = await appendActionReceipt(env, chainBody("Do not skip the damaged row.", "The tail stays put."));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "ACT-IMPORT");
+  assert.equal(refused.error, "a receipt past the tip cannot be copied while the indexed prefix is incomplete");
+  assert.equal(storage.rows().length, 0);
+  assert.notEqual(storage.meta().get("hydrated"), "1");
+  assert.equal(kv.store.get(entryName(hashes[1])), damaged);
+  assert.equal(kv.store.get(entryName(extra.receipt.hash)), tailBytes);
+});
+
+test("an unindexed entry that points at an earlier row stays an orphan", async () => {
+  const kv = memoryKv();
+  const hashes = await seedLegacy(kv, 1);
+  const saved = kv.store.get("act_receipt:chain");
+  const side = await appendActionReceipt({ DOWNLOADS: kv }, chainBody("Side row.", "Points at the earlier tip."));
+  assert.equal(side.ok, true);
+  kv.store.set("act_receipt:chain", saved);
+  const later = await appendActionReceipt({ DOWNLOADS: kv }, chainBody("Indexed next.", "This is the tip."));
+  assert.equal(later.ok, true);
+  const env = { ACT_RECEIPTS: chainNamespace(fakeChainStorage(), kv), DOWNLOADS: kv };
+  const linked = await appendActionReceipt(env, chainBody("Extend the indexed tip.", "The side row stays off the chain."));
+  assert.equal(linked.ok, true);
+  assert.equal(linked.receipt.previous_hash, later.receipt.hash);
+  const verify = await verifyActionChain(env);
+  assert.equal(verify.ok, false);
+  assert.equal(verify.degraded, true);
+  assert.deepEqual(verify.import_report.adopted, []);
+  assert.deepEqual(verify.import_report.orphans, [{ hash: side.receipt.hash, reason: "unindexed" }]);
+  assert.equal(hashes.length, 1);
 });

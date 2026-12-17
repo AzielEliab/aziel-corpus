@@ -40,7 +40,7 @@ Each receipt stores exactly four public things:
 3. one sentence of the output given
 4. event metadata: surface, path, method, status, tool, spec, runtime version — never user, email, IP, geo, location, cookies, tokens
 
-Append only. No update route. No delete route. Broken `previous_hash` isolates.
+Immutable: insert only. No update route. No delete route. Broken `prev` isolates.
 
 ## Scope of auto-mint
 
@@ -51,11 +51,15 @@ Not every HTML page view. Significant actions only:
 - FragGate list/call and `POST /runtime/mcp`
 - `GET /download`
 
-Runtime nodes append to `POST /v1/receipts/append` after a local ChainLock stamp if the operator set the token. The wire schema is `act-receipt-wire/1` (below). `GET /v1/receipts/tip` returns the chain tip in `hash` and `tip`. Sixty-four zeros means the chain is empty.
+Runtime nodes push the same four-field body to `/v1/receipts/append` after a local ChainLock stamp if the operator set the token.
 
-## Wire schema act-receipt-wire/1
+## Note 2026-12-17
 
-Corpus and runtime hash one preimage. Canonical bytes are UTF-8 JSON with sorted keys. SHA-256 of those bytes is `hash`.
+The published lines above stay as they were. This note records the wire schema and the crash-leftover copy. It does not replace those lines.
+
+The published name `prev` is `previous_hash` on the wire.
+
+Corpus and runtime hash one preimage. The wire schema is `act-receipt-wire/1`. Canonical bytes are UTF-8 JSON with sorted keys. SHA-256 of those bytes is `hash`.
 
 ```json
 {"event":{"method":"POST","path":"/v1/fraggate/call","runtime_version":"2.0.0-rc1","spec":"ACT-RECEIPT-1.0","status":200,"surface":"fraggate","tool":"chainlock_append"},"output":"Returned 200 without breaking the engine path.","previous_hash":"0000000000000000000000000000000000000000000000000000000000000000","request":"FragGate called chainlock_append."}
@@ -68,6 +72,10 @@ Hashed fields are `previous_hash`, `request`, `output`, and `event`. `event.stat
 The append body carries `spec` (`ACT-RECEIPT-1.0`), `hash`, `previous_hash` (64 lowercase hex), `request`, `output`, and `event`. `schema` may be `act-receipt-wire/1`. A different spec or schema, an event field outside the list, or a hash that does not match the canonical bytes is refused and not stored. The response `hash` is the stored hash.
 
 `GET /v1/receipts/tip` returns `{ "hash": "<tip>", "tip": "<tip>", "spec": "ACT-RECEIPT-1.0", "schema": "act-receipt-wire/1" }`. Empty chain: both values are 64 zeros and `ok` is true.
+
+A KV append that stored an entry and stopped before the index named it leaves that entry listed and unindexed. When that entry continues the indexed tip in one line, and each stored body still hashes, import copies those bodies onto the receipt chain in that order. The copy does not change the KV entry, does not delete it, and does not rewrite the KV index. The next append links to the copied tip.
+
+Two stored entries that continue the same hash stay `ACT-IMPORT` (HTTP 503). Copying one would drop the other. A continuation whose stored bytes do not hash stays `ACT-IMPORT` (HTTP 503). Making those bytes hash would rewrite them. A continuation is also left uncopied when the indexed prefix itself is incomplete. This store does not rewrite receipt bytes, so those cases have no repair.
 
 ## Mesh / crawlers
 

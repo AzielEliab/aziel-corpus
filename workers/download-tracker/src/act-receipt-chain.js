@@ -3,9 +3,12 @@
  *
  * Requests to this object run one at a time. Each append inserts one row inside
  * transactionSync, so a crash rolls the row back and concurrent appends cannot
- * drop a chain reference. Historical KV rows are copied in once. A KV read or
- * list error leaves that copy unfinished and refuses appends until a later
- * request reads the history. Author: Aziel Eliab.
+ * drop a chain reference. Historical KV rows are copied in once. A listed
+ * entry that continues the indexed tip in one line, and still hashes, is
+ * copied with them. The KV bytes are not changed. A fork, or a continuation
+ * that does not hash, is refused. A KV read or list error leaves that copy
+ * unfinished and refuses appends until a later request reads the history.
+ * Author: Aziel Eliab.
  */
 import { planReceipt, receiptHash, ACT_RECEIPT_SPEC, ACT_WIRE_SCHEMA, ZERO_HASH } from "./act-receipt-wire.js";
 
@@ -227,25 +230,37 @@ export class ActReceiptChain {
     return { hash, row };
   }
 
-  refuseEntriesPastTip(chainHashes, listedHashes, loaded) {
-    if (!chainHashes.length) return;
-    const inChain = new Set(chainHashes);
-    const tip = chainHashes[chainHashes.length - 1];
-    const seen = new Set([tip]);
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const hash of listedHashes) {
-        if (inChain.has(hash) || seen.has(hash)) continue;
-        const got = loaded.get(hash);
-        const prev = got && got.row ? String(got.row.previous_hash || "") : "";
-        if (prev && seen.has(prev)) {
-          seen.add(hash);
-          grew = true;
-        }
-      }
+  continuationPastTip(chainHashes, indexed, listedHashes, loaded) {
+    if (!chainHashes.length) return [];
+    const children = new Map();
+    for (const hash of listedHashes) {
+      if (indexed.has(hash)) continue;
+      const got = loaded.get(hash);
+      if (!got || !got.row || got.reason) continue;
+      const prev = String(got.row.previous_hash || "");
+      if (!prev) continue;
+      if (!children.has(prev)) children.set(prev, []);
+      const list = children.get(prev);
+      if (!list.includes(hash)) list.push(hash);
     }
-    if (seen.size > 1) throw this.importError("receipt index is missing chain entries past the tip");
+    const tail = [];
+    const seen = new Set();
+    let cursor = chainHashes[chainHashes.length - 1];
+    while (children.has(cursor)) {
+      const nexts = children.get(cursor);
+      if (nexts.length !== 1 || seen.has(nexts[0]) || indexed.has(nexts[0])) {
+        throw this.importError("receipt entries past the tip fork and cannot be repaired without choosing a side");
+      }
+      const hash = nexts[0];
+      const got = loaded.get(hash);
+      if (receiptHash(got.row) !== String(got.row.hash || "")) {
+        throw this.importError("a receipt past the tip does not hash and cannot be repaired without rewriting its bytes");
+      }
+      seen.add(hash);
+      tail.push(got.row);
+      cursor = hash;
+    }
+    return tail;
   }
 
   emptyReport() {
@@ -257,6 +272,7 @@ export class ActReceiptChain {
       damaged: [],
       refused: [],
       orphans: [],
+      adopted: [],
     };
   }
 
@@ -283,7 +299,8 @@ export class ActReceiptChain {
       if (got.reason === "missing") throw this.importError("kv entry missing");
       loaded.set(hash, got);
     }
-    this.refuseEntriesPastTip(chainHashes, listedHashes, loaded);
+    const tail = this.continuationPastTip(chainHashes, indexed, listedHashes, loaded);
+    const tailSet = new Set(tail.map((row) => String(row.hash)));
     const report = {
       chain_listed: chainHashes.length,
       chain_imported: 0,
@@ -292,9 +309,10 @@ export class ActReceiptChain {
       damaged: [],
       refused: [],
       orphans: [],
+      adopted: tail.map((row) => String(row.hash)),
     };
     for (const hash of listedHashes) {
-      if (indexed.has(hash)) continue;
+      if (indexed.has(hash) || tailSet.has(hash)) continue;
       const got = loaded.get(hash);
       report.orphans.push({ hash, reason: got && got.reason ? got.reason : "unindexed" });
     }
@@ -320,6 +338,13 @@ export class ActReceiptChain {
       }
       chain.push(got.row);
       prev = String(got.row.hash);
+    }
+    if (tail.length) {
+      const linkedTip = chain.length ? String(chain[chain.length - 1].hash) : "";
+      if (chain.length !== chainHashes.length || String(tail[0].previous_hash) !== linkedTip) {
+        throw this.importError("a receipt past the tip cannot be copied while the indexed prefix is incomplete");
+      }
+      for (const row of tail) chain.push(row);
     }
     const isolated = [];
     for (const hash of isolatedHashes) {
