@@ -425,6 +425,7 @@ export function robotsTxt() {
     "Allow: /map",
     "Allow: /gazetteer",
     "Allow: /tree",
+    "Allow: /constellation",
     "Allow: /health",
     "Allow: /v1/health",
     "Allow: /v1/version",
@@ -591,6 +592,7 @@ const STATIC_SITEMAP = [
   "/pattern",
   "/map",
   "/tree",
+  "/constellation",
   "/gazetteer",
   "/historical",
   "/forensics",
@@ -1333,6 +1335,7 @@ export function citeDoc(survival, outletCite, stamp, corpusTip) {
     corpus_tip_source: "GET /v1/health",
     historical: HOST + "/historical",
     tree: HOST + "/tree",
+    constellation: HOST + "/constellation",
     verify: HOST + "/verify",
     search: HOST + "/v1/search",
     openapi: HOST + "/openapi.json",
@@ -1711,6 +1714,7 @@ export function llmsDoc(limitation, survival, stamp, sot, corpusTip) {
     + "- Who is Aziel Eliab: " + HOST + WHO_PATH + "\n"
     + "- Pattern: " + HOST + "/pattern\n"
     + "- Tree: " + HOST + "/tree\n"
+    + "- Constellation: " + HOST + "/constellation  (filed records; shared domain, subject, and tag lines; links are never invented)\n"
     + "- Temporal Map: " + HOST + "/map\n"
     + "- Gazetteer (background lookup, not a top-nav tab): " + HOST + "/gazetteer\n"
     + "- Historical Geography: " + HOST + "/historical\n"
@@ -1861,6 +1865,7 @@ export function aiTxt(limitation, survival, stamp, sot) {
     "Allow: /pattern",
     "Allow: /map",
     "Allow: /tree",
+    "Allow: /constellation",
     "Allow: /gazetteer",
     "Allow: /historical",
     "Allow: /forensics",

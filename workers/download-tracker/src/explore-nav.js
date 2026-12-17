@@ -18,6 +18,7 @@ export const EXPLORE_LINKS = Object.freeze([
   Object.freeze({ href: VOYNICH_PATH, label: VOYNICH_LABEL }),
   Object.freeze({ href: "/upload", label: "Upload" }),
   Object.freeze({ href: "/tree", label: "Tree" }),
+  Object.freeze({ href: "/constellation", label: "Constellation" }),
   Object.freeze({ href: "/map", label: "Map" }),
   Object.freeze({ href: "/historical", label: "Historical" }),
   Object.freeze({ href: "/forensics", label: "Forensics" }),

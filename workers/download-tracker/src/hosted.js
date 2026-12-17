@@ -2,6 +2,7 @@ import { page, patternBody, softwareBody, aboutBody, whoBody, howItsScoredBody, 
 import { recordDescription, ABOUT_PATH, ABOUT_NAV_LABEL, FORENSICS_PATH, WHO_PATH, aboutRedirectFrom, forensicsRedirectFrom, handlesRedirectFrom, AZIEL_HANDLES_PATH, azielHandlesDoc, DOORS_PATH } from "./seo.js";
 import { livePublicDoorsDoc } from "./public-doors.js";
 import { treeBody, mapBody, historicalBody, gazetteerBody, intelligenceBody, healthBody, verifyBody, recordBody, receiptBody, ocrPageBody, blockedAvBody } from "./hosted-pages.js";
+import { buildConstellation, constellationBody, constellationRows } from "./constellation.js";
 import { json, corsHeaders } from "./runtime.js";
 import { isQuotaError, isTransientOverload, rethrowIfQuota } from "./quota.js";
 import { injectNotice, isCrawlerRequest, isSnapshotUnavailable, lastGoodUrl, LASTGOOD_CACHE_CONTROL, SHELF_EDGE_CACHE_CONTROL, SHELF_REVALIDATE_MS, snapshotRecords, sortTreeRows, staleNoticeHtml } from "./snapshot.js";
@@ -752,6 +753,61 @@ export async function handleHosted(request, url, env, ctx, signed, stats) {
         } catch { /* KV refused or snapshot missing/empty */ }
       }
       const saved = await cacheMatchTextAged(lastGoodUrl(treeCacheUrl));
+      if (saved && saved.text) {
+        const asOf = Number.isFinite(saved.ageMs) ? new Date(Date.now() - saved.ageMs).toISOString() : "";
+        return html(injectNotice(saved.text, staleNoticeHtml({ asOf, source: "lastgood", cause })), { cacheControl: "no-store", headers: { "X-Aziel-Stale": "lastgood; cause=" + cause + "; as-of=" + asOf } });
+      }
+      throw err;
+    }
+    if (!signed) {
+      const put = store(rendered);
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(put);
+      else await put;
+    }
+    return pageHtml(rendered.html);
+  }
+  if (path === "/constellation" && read) {
+    if (head) return pageHtml("");
+    const crawler = !signed && isCrawlerRequest(request);
+    const boardPage = (rows) => page("Constellation", constellationBody(buildConstellation(sortTreeRows(rows))), { signed, path: "/constellation", scripts: ["/constellation-client.js?v=1"], kind: "constellation" });
+    const fromSnapshot = async () => {
+      const packed = await readPackedIndex(env);
+      const records = snapshotRecords(packed);
+      return { html: boardPage(records), asOf: packed.ts, empty: false };
+    };
+    const fromD1 = async () => {
+      const rows = await constellationRows(env);
+      const empty = !rows.some((row) => row && (row.record_id || row.id));
+      return { html: boardPage(rows), empty };
+    };
+    const renderBoard = () => (crawler ? fromSnapshot() : fromD1());
+    const boardCacheUrl = HTML_CACHE_PREFIX + "/constellation";
+    const store = (r) => (!r || r.empty || !r.html) ? Promise.resolve(null) : Promise.all([
+      cachePutText(boardCacheUrl, r.html, undefined, { cacheControl: SHELF_EDGE_CACHE_CONTROL }),
+      cachePutText(lastGoodUrl(boardCacheUrl), r.html, undefined, { cacheControl: LASTGOOD_CACHE_CONTROL }),
+    ]).catch(() => null);
+    if (!signed) {
+      const aged = await cacheMatchTextAged(boardCacheUrl);
+      if (aged && aged.text) {
+        if (needsRevalidate(aged, SHELF_REVALIDATE_MS) && ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(renderBoard().then(store).catch(() => null));
+        }
+        return pageHtml(aged.text);
+      }
+    }
+    let rendered;
+    try {
+      rendered = await renderBoard();
+    } catch (err) {
+      if (!isQuotaError(err) && !isTransientOverload(err)) throw err;
+      const cause = isQuotaError(err) ? "daily" : "outage";
+      if (!isSnapshotUnavailable(err)) {
+        try {
+          const snap = await fromSnapshot();
+          return html(injectNotice(snap.html, staleNoticeHtml({ asOf: snap.asOf, source: "snapshot", cause })), { cacheControl: "no-store", headers: { "X-Aziel-Stale": "snapshot; cause=" + cause + "; as-of=" + (snap.asOf || "") } });
+        } catch { /* KV refused or snapshot missing/empty */ }
+      }
+      const saved = await cacheMatchTextAged(lastGoodUrl(boardCacheUrl));
       if (saved && saved.text) {
         const asOf = Number.isFinite(saved.ageMs) ? new Date(Date.now() - saved.ageMs).toISOString() : "";
         return html(injectNotice(saved.text, staleNoticeHtml({ asOf, source: "lastgood", cause })), { cacheControl: "no-store", headers: { "X-Aziel-Stale": "lastgood; cause=" + cause + "; as-of=" + asOf } });

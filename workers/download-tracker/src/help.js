@@ -58,6 +58,7 @@ export function helpIndexTxt() {
     + "Packed machine index: " + HOST + "/v1/library-index\n"
     + "Search API: " + HOST + "/v1/search?q=\n"
     + "Record sitemap: " + HOST + "/sitemap-records.xml\n"
+    + "Constellation: " + HOST + "/constellation (filed records; shared domain, subject, and tag lines; links are never invented)\n"
     + "Upload feed: " + HOST + "/rss.xml (one item per permalink; the date is the upload time)\n\n"
     + "Each public record has a canonical HTML page, a download at /file/{AZDOC-…},\n"
     + "and Schema.org metadata at /record/{AZDOC-…}/metadata.json.\n\n"
