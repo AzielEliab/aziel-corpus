@@ -42,6 +42,7 @@ import {
   livePublicDoor,
   livePublicDoorsPlain,
 } from "./public-doors.js";
+import { resolveShareCard, cardUrl } from "./share-cards.js";
 
 export { FURNACE_NAME, FURNACE_HOME, FURNACE_AZIEL, UNSEAL_OFFICIAL, RUNTIME_HOME, DOORS_PATH, AI_WELL_KNOWN_PATH, LIVE_PUBLIC_DOORS };
 
@@ -86,7 +87,7 @@ export const GODLOCK_IDENTITY = "https://godlock.uk/AzielEliab";
 /** Sister research archive. Not a Softwares-tab product. */
 export const HEDIDNTJUMP_HOME = "https://www.hedidntjump.com/";
 export const HEDIDNTJUMP_LABEL = "He Didn't Jump";
-export const SHARE_IMAGE = CANON_HOST + "/sigil.png";
+export const SHARE_IMAGE = cardUrl("home.png");
 export const SITE_DESCRIPTION = "Aziel Digital Library by Aziel Eliab. Search the public MASTER across Aziel Library and Corpus. Temporal map, gazetteer, forensics, and hosted OCR.";
 
 /** Visible ecosystem block (footer/nav). Not Softwares H1→list. */
@@ -789,8 +790,9 @@ export function headMeta(opts) {
   const description = opts.description || defaultDescription(kind, runtimeVersion);
   const seoTitle = documentTitle(kind, title);
   const url = CANON_HOST + canonicalPath(path);
-  const image = opts.image || SHARE_IMAGE;
-  const imageAlt = SITE + " rose-star brand mark. Author " + AUTHOR + ".";
+  const card = resolveShareCard({ path, kind, title, work: opts.work });
+  const image = opts.image || card.image;
+  const imageAlt = opts.imageAlt || card.alt;
   const tags = [
     meta("description", description),
     meta("keywords", pageKeywords(kind)),
@@ -806,8 +808,12 @@ export function headMeta(opts) {
     prop("og:site_name", SITE),
     prop("og:locale", "en_US"),
     prop("og:image", image),
+    prop("og:image:secure_url", image),
+    prop("og:image:type", card.type || "image/png"),
+    prop("og:image:width", String(card.width || 1200)),
+    prop("og:image:height", String(card.height || 630)),
     prop("og:image:alt", imageAlt),
-    meta("twitter:card", "summary"),
+    meta("twitter:card", "summary_large_image"),
     meta("twitter:title", seoTitle),
     meta("twitter:description", description),
     meta("twitter:image", image),

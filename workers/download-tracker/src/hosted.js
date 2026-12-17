@@ -1,5 +1,7 @@
 import { page, patternBody, softwareBody, aboutBody, whoBody, howItsScoredBody, azielHandlesBody, doorsBody, streamLcpHtml } from "./ui.js";
 import { recordDescription, ABOUT_PATH, ABOUT_NAV_LABEL, FORENSICS_PATH, WHO_PATH, aboutRedirectFrom, forensicsRedirectFrom, handlesRedirectFrom, AZIEL_HANDLES_PATH, azielHandlesDoc, DOORS_PATH } from "./seo.js";
+import { publishedTruthFormulaScore, staticShareFile, recordIdFromSharePath, formatTruthScore } from "./share-cards.js";
+import { renderRecordSharePng } from "./share-card-png.js";
 import { livePublicDoorsDoc } from "./public-doors.js";
 import { treeBody, mapBody, historicalBody, gazetteerBody, intelligenceBody, healthBody, verifyBody, recordBody, receiptBody, ocrPageBody, blockedAvBody } from "./hosted-pages.js";
 import { json, corsHeaders } from "./runtime.js";
@@ -125,7 +127,7 @@ function formHasFields(form) {
   }
 }
 
-async function assetFromPublic(env, request, name, contentType) {
+async function assetFromPublic(env, request, name, contentType, head) {
   if (!env.ASSETS) return json({ error: "assets binding missing" }, 500);
   const assetUrl = new URL("/" + name, request.url);
   const res = await env.ASSETS.fetch(new Request(assetUrl, { method: "GET" }));
@@ -133,10 +135,47 @@ async function assetFromPublic(env, request, name, contentType) {
   const headers = new Headers();
   headers.set("Content-Type", contentType);
   headers.set("Cache-Control", ASSET_CACHE_CONTROL);
+  headers.set("X-Content-Type-Options", "nosniff");
   const len = res.headers.get("Content-Length");
   if (len) headers.set("Content-Length", len);
   for (const [k, v] of Object.entries(corsHeaders())) headers.set(k, v);
+  if (head) return new Response(null, { status: 200, headers });
   return new Response(res.body, { status: 200, headers });
+}
+
+async function serveShareCard(env, request, path, head) {
+  const file = staticShareFile(path);
+  if (file) return assetFromPublic(env, request, "cards/" + file, "image/png", head);
+  const id = recordIdFromSharePath(path);
+  if (!id) return null;
+  let row = null;
+  try { row = await loadHostedRecordRow(env, id); } catch { row = null; }
+  let score = null;
+  let title = "Record";
+  if (row && row.record_id) {
+    title = String(row.title || "Record");
+    let review = null;
+    if (row.review_json) {
+      try { review = JSON.parse(row.review_json); } catch { review = null; }
+    }
+    if (!review) {
+      try {
+        const extra = await loadRecordReview(env, row);
+        review = extra && extra.review;
+      } catch { review = null; }
+    }
+    try { score = publishedTruthFormulaScore(review, row); } catch { score = null; }
+  }
+  const scoreText = score == null ? "" : formatTruthScore(score);
+  const png = renderRecordSharePng({ title, scoreText });
+  const headers = new Headers();
+  headers.set("Content-Type", "image/png");
+  headers.set("Cache-Control", "public, max-age=300");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Content-Length", String(png.length));
+  for (const [k, v] of Object.entries(corsHeaders())) headers.set(k, v);
+  if (head) return new Response(null, { status: 200, headers });
+  return new Response(png, { status: 200, headers });
 }
 
 /** D1 row, or the packed-index card when the shelf catalog has the id. */
@@ -231,6 +270,8 @@ async function servePaperPage(request, env, ctx, signed, row, { permalink = "", 
   const events = parts.events;
   const extra = parts.extra;
   const derived = parts.derived;
+  let truthScore = null;
+  try { truthScore = publishedTruthFormulaScore(extra && extra.review, row); } catch { truthScore = null; }
   const rendered = page(row.title || "Record", recordBody({
     row: { ...row, body: loaded.text, content_type: loaded.contentType || row.content_type },
     events,
@@ -263,6 +304,7 @@ async function servePaperPage(request, env, ctx, signed, row, { permalink = "", 
       domain: row.domain,
       content_sha256: row.content_sha256,
       content: String(loaded.text || row.snippet || row.body || "").replace(/\s+/g, " ").trim().slice(0, 400),
+      ...(truthScore == null ? {} : { truth_formula_score: truthScore }),
     },
   });
   const missingPage = rendered.includes("data-page-state=\"missing\"");
@@ -284,6 +326,10 @@ export async function handleHosted(request, url, env, ctx, signed, stats) {
   const read = method === "GET" || head;
   const pageHtml = (pageBody, extra) =>
     html(pageBody, Object.assign({ cacheControl: signed ? "private, no-store" : HTML_CACHE_CONTROL }, extra, { head }));
+  if (read) {
+    const shareCard = await serveShareCard(env, request, path, head);
+    if (shareCard) return shareCard;
+  }
   // /map is a shell. Cold ensureSchema (sequential D1 DDL) plus gazetteer,
   // event, and historical counts were the multi-second TTFB. Pins hydrate
   // from GET /api/events. Historical polygons and unresolved names stay lazy.
