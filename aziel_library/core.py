@@ -52,6 +52,10 @@ def classify_subject(name,text,model_results):
     freq=Counter(terms(text[:220000]+' '+Path(name).stem)).most_common(20); second=next((x.title() for x,c in freq if len(x)>3 and x not in hits), 'General')
 
     return primary,second,'Matched deterministic subject signals: '+', '.join(hits[:8])+'.'
+def _fts5_unavailable(exc):
+    text=str(exc).lower()
+    return 'no such module: fts5' in text or 'fts5' in text and 'no such module' in text
+
 class AzielLibrary:
     def __init__(self,root,readonly=False,*,package_hmac_key=None,allow_unsigned_packages=False):
         self.package_hmac_key=package_hmac_key; self.allow_unsigned_packages=bool(allow_unsigned_packages)
@@ -74,6 +78,9 @@ class AzielLibrary:
             c=sqlite3.connect(self.db_path,timeout=60)
         c.row_factory=sqlite3.Row
         c.execute('PRAGMA foreign_keys=ON'); c.execute('PRAGMA busy_timeout=60000')
+        if not self.readonly:
+            # AUD-093: durable journaling for writable connections.
+            c.execute('PRAGMA journal_mode=WAL'); c.execute('PRAGMA synchronous=FULL')
         try:
             yield c
             if not self.readonly: c.commit()
@@ -88,8 +95,12 @@ class AzielLibrary:
             c.executescript('''
         CREATE TABLE IF NOT EXISTS works(work_id TEXT PRIMARY KEY,title TEXT,created_utc TEXT,current_version_id TEXT,review_status TEXT DEFAULT 'UNREVIEWED',confidence TEXT DEFAULT 'UNRATED',notes TEXT DEFAULT '',tags TEXT DEFAULT '');CREATE TABLE IF NOT EXISTS versions(version_id TEXT PRIMARY KEY,work_id TEXT,version_number INTEGER,record_id TEXT,reason TEXT,created_utc TEXT);CREATE TABLE IF NOT EXISTS records(record_id TEXT PRIMARY KEY,ingested_utc TEXT,original_name TEXT,original_path TEXT,stored_path TEXT,sha256 TEXT,size_bytes INTEGER,extension TEXT,mime_type TEXT,media_class TEXT,modified_utc TEXT,extracted_text TEXT DEFAULT '',extraction_status TEXT DEFAULT '',primary_subject TEXT DEFAULT 'Unclassified',secondary_subject TEXT DEFAULT 'Standalone',classification_reason TEXT DEFAULT '',search_terms TEXT DEFAULT '',metadata_json TEXT DEFAULT '{}');CREATE INDEX IF NOT EXISTS idx_records_sha ON records(sha256); CREATE INDEX IF NOT EXISTS idx_records_subject ON records(primary_subject,secondary_subject);CREATE TABLE IF NOT EXISTS derived_artifacts(derived_id TEXT PRIMARY KEY,record_id TEXT,artifact_type TEXT,processor TEXT,processor_version TEXT,model_id TEXT DEFAULT '',model_sha256 TEXT DEFAULT '',parameters_json TEXT DEFAULT '{}',content_sha256 TEXT,stored_path TEXT,created_utc TEXT,status TEXT,confidence REAL);CREATE TABLE IF NOT EXISTS embeddings(record_id TEXT PRIMARY KEY,engine TEXT,dims INTEGER,vector BLOB,vector_sha256 TEXT,created_utc TEXT);CREATE TABLE IF NOT EXISTS relationships(source_id TEXT,target_id TEXT,score REAL,relation_type TEXT,reason TEXT,shared_terms TEXT DEFAULT '',manual INTEGER DEFAULT 0,PRIMARY KEY(source_id,target_id));CREATE TABLE IF NOT EXISTS entities(entity_id TEXT PRIMARY KEY,entity_type TEXT,name TEXT,normalized_name TEXT,metadata_json TEXT DEFAULT '{}',UNIQUE(entity_type,normalized_name)); CREATE TABLE IF NOT EXISTS mentions(record_id TEXT,entity_id TEXT,context TEXT,location_ref TEXT DEFAULT '',confidence REAL DEFAULT .5,source TEXT DEFAULT 'NATIVE',PRIMARY KEY(record_id,entity_id,context,source));CREATE TABLE IF NOT EXISTS events(event_id TEXT PRIMARY KEY,record_id TEXT,event_date TEXT,date_precision TEXT,title TEXT,description TEXT,place_entity_id TEXT,place_name TEXT,lat REAL,lon REAL,confidence REAL,source TEXT,locator TEXT DEFAULT '',status TEXT DEFAULT 'AUTO',created_utc TEXT); CREATE INDEX IF NOT EXISTS idx_events_date ON events(event_date); CREATE INDEX IF NOT EXISTS idx_events_place ON events(place_name); CREATE INDEX IF NOT EXISTS idx_events_record ON events(record_id); CREATE TABLE IF NOT EXISTS citations(citation_id TEXT PRIMARY KEY,record_id TEXT,label TEXT,quote TEXT,locator TEXT,created_utc TEXT); CREATE TABLE IF NOT EXISTS claims(claim_id TEXT PRIMARY KEY,statement TEXT,confidence TEXT,status TEXT,created_utc TEXT,notes TEXT DEFAULT ''); CREATE TABLE IF NOT EXISTS claim_evidence(claim_id TEXT,citation_id TEXT,stance TEXT,weight REAL DEFAULT 1,PRIMARY KEY(claim_id,citation_id)); CREATE TABLE IF NOT EXISTS contradictions(contradiction_id TEXT PRIMARY KEY,claim_a TEXT,claim_b TEXT,reason TEXT,status TEXT DEFAULT 'OPEN',created_utc TEXT); CREATE TABLE IF NOT EXISTS notebook_entries(entry_id TEXT PRIMARY KEY,title TEXT,entry_type TEXT,body TEXT,confidence TEXT,status TEXT,created_utc TEXT,updated_utc TEXT); CREATE TABLE IF NOT EXISTS collections(collection_id TEXT PRIMARY KEY,name TEXT,description TEXT,created_utc TEXT);CREATE TABLE IF NOT EXISTS collection_items(collection_id TEXT,target_type TEXT,target_id TEXT,PRIMARY KEY(collection_id,target_type,target_id)); CREATE TABLE IF NOT EXISTS intelligence_packages(package_id TEXT PRIMARY KEY,kind TEXT,package_type TEXT,version TEXT,filename TEXT,sha256 TEXT,installed_utc TEXT,manifest_json TEXT,status TEXT); CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT);
 ''')
+            self.fts_available=True
             try: c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(record_id UNINDEXED,title,body,subjects,entities)")
-            except sqlite3.OperationalError: pass
+            except sqlite3.OperationalError as exc:
+                # AUD-093: only a build without FTS5 is tolerated; any other error is surfaced.
+                if not _fts5_unavailable(exc): raise
+                self.fts_available=False
             c.executescript('''
         CREATE TABLE IF NOT EXISTS peer_reviews(review_id TEXT PRIMARY KEY, record_id TEXT NOT NULL, stance TEXT NOT NULL, body TEXT NOT NULL, created_by TEXT, created_utc TEXT NOT NULL, entry_hash TEXT);
         CREATE TABLE IF NOT EXISTS lattice_tips(tip_id TEXT PRIMARY KEY, record_id TEXT, tip_json TEXT NOT NULL, created_utc TEXT NOT NULL, ledger_entry_hash TEXT);
@@ -526,11 +537,52 @@ class AzielLibrary:
         self._ledger('HISTORICAL_GEOGRAPHY_KIT_CREATE',{'path':str(destination),'sha256':result['sha256']})
 
         return result
+    def fts_integrity_check(self):
+        """AUD-093: report FTS5 integrity and row-count consistency with records. Read-only."""
+        with self._connect() as c:
+            integrity='checked'
+            if self.readonly:
+                # integrity-check writes to the index; a read-only mirror only compares rows.
+                integrity='skipped-readonly'
+            else:
+                try:
+                    c.execute("INSERT INTO records_fts(records_fts) VALUES('integrity-check')")
+                except sqlite3.OperationalError as exc:
+                    if _fts5_unavailable(exc) or 'no such table' in str(exc).lower():
+                        return {'ok':False,'available':False,'error':str(exc)}
+                    return {'ok':False,'available':True,'error':str(exc)}
+                except sqlite3.DatabaseError as exc:
+                    return {'ok':False,'available':True,'error':str(exc)}
+            records=c.execute('SELECT COUNT(*) FROM records').fetchone()[0]
+            indexed=c.execute('SELECT COUNT(DISTINCT record_id) FROM records_fts').fetchone()[0]
+            missing=c.execute('SELECT COUNT(*) FROM records r WHERE NOT EXISTS (SELECT 1 FROM records_fts f WHERE f.record_id=r.record_id)').fetchone()[0]
+            orphan=c.execute('SELECT COUNT(*) FROM records_fts f WHERE NOT EXISTS (SELECT 1 FROM records r WHERE r.record_id=f.record_id)').fetchone()[0]
+        return {'ok': missing==0 and orphan==0, 'available':True, 'integrity':integrity, 'records':records, 'indexed':indexed, 'missing':missing, 'orphan':orphan}
+
+    def rebuild_fts(self):
+        """AUD-093: rebuild records_fts from records/mentions after interrupted writes. Does not modify records."""
+        self._assert_writable()
+        with self._write_lock, self._connect() as c:
+            c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(record_id UNINDEXED,title,body,subjects,entities)")
+            c.execute('DELETE FROM records_fts')
+            c.execute("""INSERT INTO records_fts(record_id,title,body,subjects,entities)
+                SELECT r.record_id, r.original_name, r.extracted_text, r.primary_subject||' '||r.secondary_subject,
+                       COALESCE((SELECT group_concat(e.name,' ') FROM mentions m JOIN entities e USING(entity_id) WHERE m.record_id=r.record_id),'')
+                FROM records r""")
+            count=c.execute('SELECT COUNT(*) FROM records_fts').fetchone()[0]
+        self.fts_available=True
+        self._ledger('FTS_REBUILD',{'indexed':count})
+        return {'ok':True,'indexed':count}
+
     def _upsert_fts(self,rid):
         with self._connect() as c:
             r=c.execute('SELECT * FROM records WHERE record_id=?',(rid,)).fetchone(); ents=' '.join(x[0] for x in c.execute('SELECT e.name FROM mentions m JOIN entities e USING(entity_id) WHERE m.record_id=?',(rid,)))
             try: c.execute('DELETE FROM records_fts WHERE record_id=?',(rid,)); c.execute('INSERT INTO records_fts VALUES(?,?,?,?,?)',(rid,r['original_name'],r['extracted_text'],r['primary_subject']+' '+r['secondary_subject'],ents))
-            except sqlite3.OperationalError: pass
+            except sqlite3.OperationalError as exc:
+                # AUD-093: skip only when FTS5 is unavailable or the table was never created; surface real index errors.
+                if _fts5_unavailable(exc): return
+                if 'no such table' in str(exc).lower() and not getattr(self,'fts_available',True): return
+                raise
     def search(self,q='',media_class='',subject=''):
         with self._connect() as c:
             if q:
