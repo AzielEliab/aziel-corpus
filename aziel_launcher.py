@@ -1,5 +1,6 @@
 from __future__ import annotations
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -49,6 +50,28 @@ def verify_distribution(root: Path) -> tuple[bool, str]:
 
     return True, 'Distribution verified.'
 def port_open(host: str, port: int, timeout: float = .25) -> bool:
+    """True when host:port is taken.
+
+    AUD-105: decide by actually binding (the same check the web server does) instead
+    of a connect_ex probe, so a bound-but-not-listening or otherwise unconnectable
+    socket is still seen as occupied. Falls back to connect_ex only when the bind
+    fails for a reason other than address-in-use (e.g. permission).
+    """
+    family = socket.AF_INET6 if ':' in host else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as s:
+            # Match ThreadingHTTPServer (allow_reuse_address=1) on POSIX so TIME_WAIT
+            # leftovers are treated the same way the web server treats them.
+            if os.name == 'posix':
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind((host, port))
+                return False
+            except OSError as exc:
+                if exc.errno in (errno.EADDRINUSE, getattr(errno, 'WSAEADDRINUSE', 10048)):
+                    return True
+    except OSError:
+        pass
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
 
@@ -203,19 +226,44 @@ def main() -> int:
             webbrowser.open(url)
 
         return 0
-    write_launcher_receipt(runtime_home, vault, args.host, port, args.mode)
-    print(f'Starting Aziel Digital Library v{APP_VERSION} [{args.mode.upper()}]')
-    print(f'Vault: {vault}')
+    # AUD-105: the probe above cannot hold the port until the web server binds it, so
+    # if another program takes it in between (EADDRINUSE, child exits at once), pick
+    # the next free port again and retry, bounded by the same scan range.
+    upper = max(MAX_PORT, args.port + 20)
+    attempts = 0
+    while True:
+        write_launcher_receipt(runtime_home, vault, args.host, port, args.mode)
+        print(f'Starting Aziel Digital Library v{APP_VERSION} [{args.mode.upper()}]')
+        print(f'Vault: {vault}')
 
-    print(f'URL:   {url}')
-    cmd = [sys.executable, '-m', 'aziel_library.webapp', '--vault', str(vault), '--host', args.host, '--port', str(port), '--mode', args.mode]
-    if args.no_browser:
-        cmd.append('--no-browser')
-    try:
-        return subprocess.call(cmd, cwd=root, env=os.environ.copy())
-    except KeyboardInterrupt:
+        print(f'URL:   {url}')
+        cmd = [sys.executable, '-m', 'aziel_library.webapp', '--vault', str(vault), '--host', args.host, '--port', str(port), '--mode', args.mode]
+        if args.no_browser:
+            cmd.append('--no-browser')
+        started = time.monotonic()
+        try:
+            rc = subprocess.call(cmd, cwd=root, env=os.environ.copy())
+        except KeyboardInterrupt:
 
 
-        return 0
+            return 0
+        attempts += 1
+        if rc == 0 or time.monotonic() - started > 10 or attempts > (upper - args.port + 1):
+            return rc
+        if not port_open('127.0.0.1' if args.host in {'0.0.0.0','::','[::]'} else args.host, port):
+            return rc
+        try:
+            nxt, existing = choose_port(args.host, port + 1, args.mode)
+        except RuntimeError:
+            return rc
+        if existing:
+            url = f'http://{args.host}:{nxt}'
+            print(f'Aziel Digital Library is already running at {url}')
+            if not args.no_browser:
+                webbrowser.open(url)
+            return 0
+        print(f'Port {port} was taken before the library could bind it; retrying on port {nxt}.')
+        port = nxt
+        url = f'http://{args.host}:{port}'
 if __name__ == '__main__':
     raise SystemExit(main())
