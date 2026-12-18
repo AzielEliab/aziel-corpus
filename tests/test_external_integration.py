@@ -8,6 +8,7 @@ from aziel_library.external import ExternalRuntime, BootstrapManager
 from aziel_library.training import build_knowledge_kit
 class ExternalIntegrationTest(unittest.TestCase):
     def setUp(self):
+        os.environ['AZIEL_PACKAGE_HMAC_KEY'] = 'ext-test-hmac-key'
         self.td=Path(tempfile.mkdtemp(prefix='aziel_ext_')); self.runtime=self.td/'runtime'; b=self.runtime/'bin'; b.mkdir(parents=True)
         os.environ['AZIEL_RUNTIME_HOME']=str(self.runtime)
         fixture=ROOT/'data'/'ocr_selftest.png'
@@ -16,8 +17,9 @@ class ExternalIntegrationTest(unittest.TestCase):
         self.tess=exe('tesseract','if [ "$1" = "--version" ]; then echo "tesseract fake 1"; exit 0; fi\nif [ -n "$TESSDATA_PREFIX" ] && [ ! -f "$TESSDATA_PREFIX/eng.traineddata" ]; then echo "bad tessdata prefix" >&2; exit 9; fi\necho "AZIEL OCR TEST 7319 IMAGE AND SCANNED PDF"\n')
         self.pop=exe('pdftoppm',f'if [ "$1" = "--version" ]; then echo "pdftoppm fake 1"; exit 0; fi\nfor last; do :; done\n/bin/cp "{fixture}" "${{last}}-1.png"\n')
     def tearDown(self):
+        os.environ.pop('AZIEL_PACKAGE_HMAC_KEY', None)
 
-        os.environ.pop('AZIEL_RUNTIME_HOME',None); shutil.rmtree(self.td,ignore_errors=True)
+        os.environ.pop('AZIEL_RUNTIME_HOME',None); os.environ.pop('AZIEL_PACKAGE_HMAC_KEY',None); shutil.rmtree(self.td,ignore_errors=True)
     def test_image_ocr_is_used(self):
         img=self.td/'scan.png'; shutil.copy2(ROOT/'data'/'ocr_selftest.png',img)
         v=AzielLibrary(self.td/'vault'); r=v.ingest([img])[0]

@@ -53,7 +53,8 @@ def classify_subject(name,text,model_results):
 
     return primary,second,'Matched deterministic subject signals: '+', '.join(hits[:8])+'.'
 class AzielLibrary:
-    def __init__(self,root,readonly=False):
+    def __init__(self,root,readonly=False,*,package_hmac_key=None,allow_unsigned_packages=False):
+        self.package_hmac_key=package_hmac_key; self.allow_unsigned_packages=bool(allow_unsigned_packages)
         self.root=Path(root).expanduser().resolve(); self.readonly=bool(readonly); self._write_lock=threading.RLock(); self.objects=self.root/'objects'; self.exports=self.root/'exports'; self.models_dir=self.root/'models'; self.kits_dir=self.root/'kits'; self.derived=self.root/'derived'; self.gazetteers_dir=self.root/'gazetteers'; self.historical_dir=self.root/'historical_geography'; self.db_path=self.root/'library.sqlite3'; self.ledger_path=self.root/'ledger.jsonl'
         if self.readonly:
             if not self.db_path.exists(): raise FileNotFoundError(f'mirror database not found: {self.db_path}')
@@ -159,15 +160,18 @@ class AzielLibrary:
         for d,kind in [(self.models_dir,'AZM'),(self.kits_dir,'AZK')]:
             for p in sorted(d.glob('*')):
                 if p.suffix.lower() not in {'.azm','.azk'}: continue
-                v=AzielPackage.verify(p); status='READY' if v.ok else 'INVALID'
+                v=AzielPackage.verify(p,hmac_key=self.package_hmac_key,allow_unsigned=self.allow_unsigned_packages); status='READY' if v.ok else 'INVALID'
                 try:
-                    if v.ok and kind=='AZM': self.models.load(p)
-                    if v.ok and kind=='AZK': self.kits.load(p)
+                    if v.ok and kind=='AZM': self.models.load(p,hmac_key=self.package_hmac_key,allow_unsigned=self.allow_unsigned_packages)
+                    if v.ok and kind=='AZK': self.kits.load(p,hmac_key=self.package_hmac_key,allow_unsigned=self.allow_unsigned_packages)
                 except Exception: status='INVALID'
                 if not self.readonly:
                     with self._connect() as c: c.execute('INSERT OR REPLACE INTO intelligence_packages VALUES(?,?,?,?,?,?,?,?,?)',(v.package_id or p.stem,kind,v.manifest.get('package_type',''),v.manifest.get('version',''),p.name,sha256_file(p),utc_now(),json.dumps(v.manifest),status))
-    def install_package(self,path):
-        self._assert_writable(); p=Path(path); v=AzielPackage.verify(p)
+    def install_package(self,path,*,hmac_key=None,allow_unsigned=None):
+        self._assert_writable(); p=Path(path)
+        key = self.package_hmac_key if hmac_key is None else hmac_key
+        unsigned = self.allow_unsigned_packages if allow_unsigned is None else bool(allow_unsigned)
+        v=AzielPackage.verify(p,hmac_key=key,allow_unsigned=unsigned)
         if not v.ok: raise ValueError('; '.join(v.errors))
         if v.kind==AZM_MAGIC: dest=self.models_dir/(v.package_id+'.azm')
         elif v.kind==AZK_MAGIC: dest=self.kits_dir/(v.package_id+'.azk')
@@ -1010,7 +1014,7 @@ class AzielLibrary:
                 elif sha256_file(p)!=r['sha256']: errs.append('hash mismatch '+r['record_id'])
         if packages:
             for p in list(self.models_dir.glob('*.azm'))+list(self.kits_dir.glob('*.azk')):
-                v=AzielPackage.verify(p)
+                v=AzielPackage.verify(p,hmac_key=self.package_hmac_key,allow_unsigned=self.allow_unsigned_packages)
                 if not v.ok: errs.extend(f'{p.name}: {x}' for x in v.errors)
         gz_checked=0
         for src in self.gazetteer.sources():
