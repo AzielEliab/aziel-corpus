@@ -163,8 +163,22 @@ class TextExtractor:
 
 
             return "", f"EXTRACTION_ERROR:{type(e).__name__}", {"error": str(e)[:500]}
+    MAX_ZIP_MEMBER_BYTES = 32 * 1024 * 1024
+    MAX_ZIP_TOTAL_BYTES = 64 * 1024 * 1024
+    MAX_ZLIB_DECOMPRESS_BYTES = 16 * 1024 * 1024
+
+    @classmethod
+    def _read_zip_member_capped(cls, z: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
+        with z.open(name, "r") as fp:
+            data = fp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError(f"zip member exceeds uncompressed limit ({max_bytes}): {name}")
+        return data
+
     def _zip_office(self, path: Path, suffix: str) -> tuple[str, str, dict]:
         chunks: list[str] = []
+        total_read = 0
+        capped = False
 
         with zipfile.ZipFile(path) as z:
             names = set(z.namelist())
@@ -177,13 +191,23 @@ class TextExtractor:
             else:
                 targets = ["content.xml"] if "content.xml" in names else []
             for name in targets:
+                remaining = self.MAX_ZIP_TOTAL_BYTES - total_read
+                if remaining <= 0:
+                    capped = True
+                    break
+                limit = min(self.MAX_ZIP_MEMBER_BYTES, remaining)
                 try:
-                    root = ET.fromstring(z.read(name))
+                    raw_xml = self._read_zip_member_capped(z, name, limit)
+                    total_read += len(raw_xml)
+                    root = ET.fromstring(raw_xml)
                     chunks.extend(x.strip() for x in root.itertext() if x.strip())
+                except ValueError:
+                    capped = True
+                    break
                 except Exception:
                     pass
 
-        return clean_text("\n".join(chunks)), "EXTRACTED_ZIP_OFFICE", {"parts_read": len(targets)}
+        return clean_text("\n".join(chunks)), "EXTRACTED_ZIP_OFFICE", {"parts_read": len(targets), "size_capped": capped}
     def _pdf_basic(self, path: Path) -> str:
         data = path.read_bytes()
         chunks: list[str] = []
@@ -191,7 +215,10 @@ class TextExtractor:
             raw = m.group(1)
             candidates = [raw]
             try:
-                candidates.append(zlib.decompress(raw))
+                decomp = zlib.decompressobj()
+                inflated = decomp.decompress(raw, self.MAX_ZLIB_DECOMPRESS_BYTES + 1)
+                if len(inflated) <= self.MAX_ZLIB_DECOMPRESS_BYTES and not decomp.unconsumed_tail:
+                    candidates.append(inflated)
             except Exception:
                 pass
             for blob in candidates:
@@ -233,11 +260,11 @@ class KitRuntime:
         self.places: dict[str, dict] = {}
 
         self.dictionary: set[str] = set()
-    def load(self, path: Path) -> dict:
-        v = AzielPackage.verify(path)
+    def load(self, path: Path, *, hmac_key: bytes | None = None, allow_unsigned: bool = False) -> dict:
+        v = AzielPackage.verify(path, hmac_key=hmac_key, allow_unsigned=allow_unsigned)
         if not v.ok or v.kind != AZK_MAGIC:
             raise ValueError("invalid AZK package: " + "; ".join(v.errors))
-        data = AzielPackage.read_json_payload(path, "kit.json")
+        data = AzielPackage.read_json_payload(path, "kit.json", hmac_key=hmac_key, allow_unsigned=allow_unsigned)
         for item in data.get("entities", []):
             canonical_name = item.get("name", "").strip()
             for alias in [canonical_name] + item.get("aliases", []):
@@ -266,11 +293,11 @@ class ModelRuntime:
     """
         Executes small native AZM model families. Neural tensor packages can be stored and verified now; new executors can be added without changing package format."""
     def __init__(self): self.models: dict[str, tuple[dict, dict]] = {}
-    def load(self, path: Path) -> dict:
-        v = AzielPackage.verify(path)
+    def load(self, path: Path, *, hmac_key: bytes | None = None, allow_unsigned: bool = False) -> dict:
+        v = AzielPackage.verify(path, hmac_key=hmac_key, allow_unsigned=allow_unsigned)
         if not v.ok or v.kind != AZM_MAGIC:
             raise ValueError("invalid AZM package: " + "; ".join(v.errors))
-        data = AzielPackage.read_json_payload(path, "model.json")
+        data = AzielPackage.read_json_payload(path, "model.json", hmac_key=hmac_key, allow_unsigned=allow_unsigned)
         self.models[v.package_id] = (v.manifest, data)
 
         return v.manifest

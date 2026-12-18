@@ -28,6 +28,96 @@ def app_root() -> Path:
 
 
     return Path(__file__).resolve().parent.parent
+
+MAX_ARCHIVE_FILES = 10_000
+MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+
+
+def _safe_extract_zip(
+    archive: Path,
+    dest: Path,
+    *,
+    max_files: int = MAX_ARCHIVE_FILES,
+    max_total_bytes: int = MAX_ARCHIVE_BYTES,
+) -> None:
+    import stat as _stat
+    dest_root = dest.resolve()
+    total_bytes = 0
+    with zipfile.ZipFile(archive) as z:
+        infos = z.infolist()
+        if len(infos) > max_files:
+            raise ValueError(f"zip archive exceeds max file count ({max_files})")
+        for info in infos:
+            mode = info.external_attr >> 16
+            if _stat.S_ISLNK(mode):
+                raise ValueError(f"refusing symlink in zip archive: {info.filename}")
+            rel = Path(info.filename)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError(f"refusing unsafe zip member path: {info.filename}")
+            target = (dest_root / rel).resolve()
+            try:
+                target.relative_to(dest_root)
+            except ValueError as exc:
+                raise ValueError(f"zip member escapes target dir: {info.filename}") from exc
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(info, "r") as src, target.open("wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_total_bytes:
+                        raise ValueError(f"zip archive exceeds max uncompressed bytes ({max_total_bytes})")
+                    dst.write(chunk)
+
+
+def _safe_extract_tar(
+    archive: Path,
+    dest: Path,
+    *,
+    max_files: int = MAX_ARCHIVE_FILES,
+    max_total_bytes: int = MAX_ARCHIVE_BYTES,
+) -> None:
+    dest_root = dest.resolve()
+    total_bytes = 0
+    count = 0
+    with tarfile.open(archive, "r:*") as t:
+        for member in t.getmembers():
+            count += 1
+            if count > max_files:
+                raise ValueError(f"tar archive exceeds max file count ({max_files})")
+            if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+                raise ValueError(f"refusing link/special tar member: {member.name}")
+            rel = Path(member.name)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise ValueError(f"refusing unsafe tar member path: {member.name}")
+            target = (dest_root / rel).resolve()
+            try:
+                target.relative_to(dest_root)
+            except ValueError as exc:
+                raise ValueError(f"tar member escapes target dir: {member.name}") from exc
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            if not member.isfile():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            src = t.extractfile(member)
+            if src is None:
+                continue
+            with src, target.open("wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    total_bytes += len(chunk)
+                    if total_bytes > max_total_bytes:
+                        raise ValueError(f"tar archive exceeds max uncompressed bytes ({max_total_bytes})")
+                    dst.write(chunk)
+
 class ExternalRuntime:
 
     """
@@ -297,9 +387,9 @@ class BootstrapManager:
             with tempfile.TemporaryDirectory(prefix='aziel_whisper_bin_') as td:
                 td=Path(td)
                 if archive.suffix.lower()=='.zip':
-                    with zipfile.ZipFile(archive) as z: z.extractall(td)
+                    _safe_extract_zip(archive, td)
                 else:
-                    with tarfile.open(archive,'r:*') as t: t.extractall(td)
+                    _safe_extract_tar(archive, td)
                 candidates=list(td.rglob('whisper-cli.exe'))+list(td.rglob('whisper-cli'))+list(td.rglob('main.exe'))+list(td.rglob('main'))
                 candidates=[x for x in candidates if x.is_file()]
                 if not candidates: raise RuntimeError('whisper.cpp release archive did not contain a CLI executable')
@@ -319,7 +409,7 @@ class BootstrapManager:
         if not srcroot.exists():
             srcroot.parent.mkdir(parents=True,exist_ok=True)
             with tempfile.TemporaryDirectory(prefix='aziel_whisper_src_') as td:
-                with tarfile.open(archive,'r:*') as t: t.extractall(td)
+                _safe_extract_tar(archive, Path(td))
                 tops=[x for x in Path(td).iterdir() if x.is_dir()]
                 if not tops: raise RuntimeError('invalid whisper.cpp source archive')
                 shutil.copytree(tops[0],srcroot)

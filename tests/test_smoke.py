@@ -10,8 +10,9 @@ class SmokeTest(unittest.TestCase):
     def setUp(self):
         self.td=Path(tempfile.mkdtemp(prefix='aziel_test_'))
         os.environ['AZIEL_RUNTIME_HOME']=str(self.td/'runtime')
+        os.environ['AZIEL_PACKAGE_HMAC_KEY']='smoke-test-hmac-key'
     def tearDown(self):
-        os.environ.pop('AZIEL_RUNTIME_HOME',None); shutil.rmtree(self.td,ignore_errors=True)
+        os.environ.pop('AZIEL_RUNTIME_HOME',None); os.environ.pop('AZIEL_PACKAGE_HMAC_KEY',None); shutil.rmtree(self.td,ignore_errors=True)
     def test_end_to_end(self):
         vault=self.td/'vault'; inp=self.td/'input'; inp.mkdir()
         (inp/'research_note.txt').write_text('Leonardo da Vinci discussed a manuscript in Florence in 1502. Codex research evidence.',encoding='utf-8')
