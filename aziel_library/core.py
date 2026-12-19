@@ -52,6 +52,16 @@ def classify_subject(name,text,model_results):
     freq=Counter(terms(text[:220000]+' '+Path(name).stem)).most_common(20); second=next((x.title() for x,c in freq if len(x)>3 and x not in hits), 'General')
 
     return primary,second,'Matched deterministic subject signals: '+', '.join(hits[:8])+'.'
+def _fts_entity_tokens(value):
+    return sorted(str(value or '').split())
+
+
+def _fts_entities_same_set(got, want):
+    """Title/body/subjects must match exactly; entity names may be joined in a different order."""
+    if any((g or '')!=(w or '') for g,w in zip(got[:3], want[:3])):
+        return False
+    return _fts_entity_tokens(got[3])==_fts_entity_tokens(want[3])
+
 def _fts5_unavailable(exc):
     text=str(exc).lower()
     return 'no such module: fts5' in text or 'fts5' in text and 'no such module' in text
@@ -557,7 +567,29 @@ class AzielLibrary:
             indexed=c.execute('SELECT COUNT(DISTINCT record_id) FROM records_fts').fetchone()[0]
             missing=c.execute('SELECT COUNT(*) FROM records r WHERE NOT EXISTS (SELECT 1 FROM records_fts f WHERE f.record_id=r.record_id)').fetchone()[0]
             orphan=c.execute('SELECT COUNT(*) FROM records_fts f WHERE NOT EXISTS (SELECT 1 FROM records r WHERE r.record_id=f.record_id)').fetchone()[0]
-        return {'ok': missing==0 and orphan==0, 'available':True, 'integrity':integrity, 'records':records, 'indexed':indexed, 'missing':missing, 'orphan':orphan}
+            # Wave 4A (AuditBot P3 on #215): distinct-ID counts miss duplicate FTS rows and
+            # stale FTS text. Compare total rows and the indexed text against records/mentions.
+            fts_rows=c.execute('SELECT COUNT(*) FROM records_fts').fetchone()[0]
+            duplicate=c.execute('SELECT COUNT(*) FROM (SELECT record_id FROM records_fts GROUP BY record_id HAVING COUNT(*)>1)').fetchone()[0]
+            expected={}
+            for row in c.execute("""SELECT r.record_id, r.original_name, r.extracted_text,
+                    r.primary_subject||' '||r.secondary_subject AS subjects,
+                    COALESCE((SELECT group_concat(e.name,' ') FROM mentions m JOIN entities e USING(entity_id) WHERE m.record_id=r.record_id),'') AS entities
+                    FROM records r"""):
+                expected[row['record_id']]=(row['original_name'], row['extracted_text'], row['subjects'], row['entities'])
+            stale_ids=set()
+            for row in c.execute('SELECT record_id,title,body,subjects,entities FROM records_fts'):
+                want=expected.get(row['record_id'])
+                if want is None:
+                    continue  # orphan rows are counted separately
+                got=(row['title'], row['body'], row['subjects'], row['entities'])
+                if any((g or '')!=(w or '') for g,w in zip(got,want)) and not _fts_entities_same_set(got, want):
+                    stale_ids.add(row['record_id'])
+            stale=len(stale_ids)
+        duplicates=fts_rows-indexed
+        ok = missing==0 and orphan==0 and duplicates==0 and duplicate==0 and stale==0 and fts_rows==records
+        return {'ok': ok, 'available':True, 'integrity':integrity, 'records':records, 'indexed':indexed, 'missing':missing, 'orphan':orphan,
+                'fts_rows':fts_rows, 'duplicates':duplicates, 'stale':stale}
 
     def rebuild_fts(self):
         """AUD-093: rebuild records_fts from records/mentions after interrupted writes. Does not modify records."""

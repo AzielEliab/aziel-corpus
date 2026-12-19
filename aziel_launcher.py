@@ -49,6 +49,13 @@ def verify_distribution(root: Path) -> tuple[bool, str]:
 
 
     return True, 'Distribution verified.'
+
+
+def is_valid_port(port: int) -> bool:
+    """True when port is an integer in the valid TCP port range 0..65535."""
+    return isinstance(port, int) and not isinstance(port, bool) and 0 <= port <= 65535
+
+
 def port_open(host: str, port: int, timeout: float = .25) -> bool:
     """True when host:port is taken.
 
@@ -183,6 +190,10 @@ def main() -> int:
     p.add_argument('--no-browser', action='store_true')
 
     args = p.parse_args()
+    # Wave 4A (#216 P3): refuse out-of-range ports up front with a clean non-zero exit.
+    if not is_valid_port(args.port):
+        print(f'Invalid --port {args.port}: port must be an integer from 0 to 65535.', file=sys.stderr)
+        return 2
     if not python_ok():
         print('Aziel Digital Library requires Python 3.11 or newer.', file=sys.stderr)
         return 2
