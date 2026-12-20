@@ -60,9 +60,15 @@ const MACHINE_EXACT = Object.freeze([
   "/rss",
   "/feed",
   "/llms.txt",
+  "/llms-full.txt",
+  "/index.md",
   "/ai.txt",
   "/humans.txt",
   "/cite.json",
+  "/cite.bib",
+  "/cite.csl.json",
+  "/atom.xml",
+  "/feed.json",
   "/lockset.json",
   "/bridge.json",
   "/openapi.json",
@@ -127,7 +133,7 @@ export function isMachinePath(pathname) {
   for (const prefix of ASSET_PREFIXES) {
     if (path === prefix.replace(/\/+$/, "") || path.startsWith(prefix)) return true;
   }
-  if (/\.(js|css|png|jpg|jpeg|gif|webp|svg|ico|woff2?|map|txt|xml|json|jsonld)$/i.test(path)) return true;
+  if (/\.(js|css|png|jpg|jpeg|gif|webp|svg|ico|woff2?|map|txt|xml|json|jsonld|bib|md)$/i.test(path)) return true;
   return false;
 }
 

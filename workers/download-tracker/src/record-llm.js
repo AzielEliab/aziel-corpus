@@ -21,6 +21,7 @@ import {
   publicEngineView,
 } from "./review-applicability.js";
 import { applyApplicabilityToReview } from "./review.js";
+import { recordBibTeX, recordCsl, BIBTEX_TYPE, CSL_TYPE } from "./knowledge-access.js";
 
 export const RECORD_LLMS_TITLE = "llms.txt";
 const BANNED_SEO = /\+25|quiet (Aziel|triad|boost)|blocked.from|what this is not|THIS IS NOT|what-not-to-say|not\s*=|≠/i;
@@ -39,6 +40,10 @@ export function parseRecordMachinePath(pathname) {
   if (m) return { record_id: decodeURIComponent(m[1]), alias: "llms.txt" };
   m = path.match(/^\/record\/([^/]+)\/cite\.json$/i);
   if (m) return { record_id: decodeURIComponent(m[1]), alias: "cite.json" };
+  m = path.match(/^\/record\/([^/]+)\/cite\.bib$/i);
+  if (m) return { record_id: decodeURIComponent(m[1]), alias: "cite.bib" };
+  m = path.match(/^\/record\/([^/]+)\/cite\.csl\.json$/i);
+  if (m) return { record_id: decodeURIComponent(m[1]), alias: "cite.csl.json" };
   return null;
 }
 
@@ -199,6 +204,8 @@ export function buildRecordCite(ctx) {
     file_url: urls.file_url,
     llms: urls.url + "/llms.txt",
     cite: urls.url + "/cite.json",
+    bib: urls.url + "/cite.bib",
+    csl: urls.url + "/cite.csl.json",
   };
   if (triad) cite.triad = triad;
   if (flags.spre && review && review.spre) {
@@ -319,6 +326,8 @@ export function recordMachineUrls(recordId, permalink) {
     record_url: record,
     llms_url: record + "/llms.txt",
     cite_url: record + "/cite.json",
+    bib_url: record + "/cite.bib",
+    csl_url: record + "/cite.csl.json",
   };
 }
 
@@ -328,6 +337,8 @@ export function recordMachineLinkHeader(recordId, alias, permalink) {
   const parts = ["<" + urls.html + ">; rel=\"canonical\""];
   if (alias !== "llms.txt") parts.push("<" + urls.llms_url + ">; rel=\"alternate\"; type=\"text/plain\"");
   if (alias !== "cite.json") parts.push("<" + urls.cite_url + ">; rel=\"alternate\"; type=\"application/json\"");
+  if (alias !== "cite.bib") parts.push("<" + urls.bib_url + ">; rel=\"alternate\"; type=\"application/x-bibtex\"");
+  if (alias !== "cite.csl.json") parts.push("<" + urls.csl_url + ">; rel=\"alternate\"; type=\"application/vnd.citationstyles.csl+json\"");
   return parts.join(", ");
 }
 
@@ -348,13 +359,14 @@ export async function serveRecordMachine(env, pathname) {
   const parsed = parseRecordMachinePath(pathname);
   if (!parsed) return null;
   const paper = paperRecordId(parsed.record_id);
+  const jsonAlias = parsed.alias === "cite.json" || parsed.alias === "cite.csl.json";
   if (!isDocumentId(paper)) {
-    if (parsed.alias === "cite.json") return discoveryJsonResponse({ error: "not found" }, 404);
+    if (jsonAlias) return discoveryJsonResponse({ error: "not found" }, 404);
     return recordLlmsResponse("not found\n", 404);
   }
   const ctx = await loadRecordMachineContext(env, paper);
   if (!ctx) {
-    if (parsed.alias === "cite.json") return discoveryJsonResponse({ error: "not found" }, 404);
+    if (jsonAlias) return discoveryJsonResponse({ error: "not found" }, 404);
     return recordLlmsResponse("not found\n", 404);
   }
   const link = recordMachineLinkHeader(paper, parsed.alias, ctx.row && ctx.row.permalink);
@@ -362,6 +374,18 @@ export async function serveRecordMachine(env, pathname) {
     const res = discoveryJsonResponse(buildRecordCite(ctx), 200);
     res.headers.set("Link", link);
     return res;
+  }
+  if (parsed.alias === "cite.csl.json") {
+    const res = discoveryJsonResponse(recordCsl(buildRecordCite(ctx), ctx.row), 200);
+    res.headers.set("Content-Type", CSL_TYPE);
+    res.headers.set("Link", link);
+    return res;
+  }
+  if (parsed.alias === "cite.bib") {
+    return recordLlmsResponse(recordBibTeX(buildRecordCite(ctx), ctx.row), 200, {
+      Link: link,
+      "Content-Type": BIBTEX_TYPE,
+    });
   }
   return recordLlmsResponse(buildRecordLlms(ctx), 200, { Link: link });
 }

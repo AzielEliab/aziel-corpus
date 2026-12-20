@@ -5,6 +5,7 @@
  * Author: Aziel Eliab.
  */
 import { CANON_HOST, HUB_PERSON_ID, websiteNode, siteFooterHtml, AZIEL_HANDLES_PATH } from "./seo.js";
+import { feedAlternateLinks, libraryCitationMeta } from "./knowledge-access.js";
 import { personNode } from "./identity.js";
 import { VOYNICH_LABEL, VOYNICH_PATH } from "./voynich-housing.js";
 import { RECEIPTS_TAB_LABEL, RECEIPTS_TAB_PATH } from "./receipt-aggregate.js";
@@ -199,6 +200,8 @@ ${theaterHashScript()}
 <meta name="robots" content="index, follow, max-image-preview:large">
 <link rel="canonical" href="${esc(canonical)}">
 <link rel="alternate" type="application/rss+xml" title="Aziel Digital Library uploads" href="${esc(CANON_HOST + "/rss.xml")}">
+${feedAlternateLinks()}
+${libraryCitationMeta({ title: FILM_TITLE, url: canonical })}
 <link rel="icon" href="/sigil.png" type="image/png">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="${esc(FILM_TITLE)}">

@@ -118,6 +118,7 @@ import {
   PEACELOCK_CITE,
 } from "./identity.js";
 import { azTriadNode, fullWorks, workListings, worksLlmsBlock } from "./works.js";
+import { knowledgeBotGroups, ATOM_PATH, JSON_FEED_PATH, CITE_BIB_PATH, CITE_CSL_PATH, LLMS_FULL_PATH, INDEX_MD_PATH, TDMREP_PATH } from "./knowledge-access.js";
 
 const HOST = "https://www.azielcorpuslibrary.net";
 const CATALOG = "https://aziel-runtime.vibelock.workers.dev";
@@ -143,11 +144,14 @@ export const MIME = {
   plain: "text/plain; charset=utf-8",
   xml: "application/xml; charset=utf-8",
   rss: "application/rss+xml; charset=utf-8",
+  atom: "application/atom+xml; charset=utf-8",
+  jsonFeed: "application/feed+json; charset=utf-8",
   json: "application/json; charset=utf-8",
 };
 
 /** One item per upload permalink. pubDate is the stored upload time. */
 export const RSS_PATH = "/rss.xml";
+export { ATOM_PATH, JSON_FEED_PATH, CITE_BIB_PATH, CITE_CSL_PATH, LLMS_FULL_PATH, INDEX_MD_PATH, TDMREP_PATH };
 
 export const AI_BOTS = [
   "Googlebot",
@@ -292,15 +296,15 @@ function uploadInstant(value) {
     if (when.getUTCFullYear() !== parts.y || when.getUTCMonth() !== parts.mo - 1 || when.getUTCDate() !== parts.d) return null;
     if (when.getUTCHours() !== hours || when.getUTCMinutes() !== minutes || when.getUTCSeconds() !== seconds) return null;
   }
-  return { ms, rfc: when.toUTCString(), utcDay: when.toISOString().slice(0, 10) };
+  return { ms, rfc: when.toUTCString(), utcDay: when.toISOString().slice(0, 10), iso: when.toISOString() };
 }
 
 /** Real per-path lastmod from source-file git dates (ISO day). Fallback SITE_LASTMOD. */
 const PATH_LASTMOD = Object.freeze({
   "/": "2026-11-27",
-  "/aziel": "2026-11-27",
+  "/aziel": "2026-12-17",
   "/software": "2026-11-27",
-  "/doors": "2026-11-27",
+  "/doors": "2026-12-17",
   "/AzielEliab": "2026-11-06",
   "/who": "2026-11-06",
   "/who-is": "2026-11-06",
@@ -487,6 +491,13 @@ export function robotsTxt() {
     "Allow: " + INDEXNOW_WELL_KNOWN_PATH,
     "Allow: " + INDEXNOW_KEY_PATH,
     "Allow: /llms.txt",
+    "Allow: " + LLMS_FULL_PATH,
+    "Allow: " + INDEX_MD_PATH,
+    "Allow: " + ATOM_PATH,
+    "Allow: " + JSON_FEED_PATH,
+    "Allow: " + CITE_BIB_PATH,
+    "Allow: " + CITE_CSL_PATH,
+    "Allow: " + TDMREP_PATH,
     "Allow: /ai.txt",
     "Allow: " + AI_WELL_KNOWN_PATH,
     "Allow: /humans.txt",
@@ -531,6 +542,7 @@ export function robotsTxt() {
     "Content-Signal: search=yes, ai-input=yes, ai-train=yes",
     "",
     ...botAllows(),
+    ...knowledgeBotGroups(),
     "Sitemap: " + HOST + "/sitemap.xml",
     "Sitemap: " + HOST + "/sitemap-index.xml",
     "Sitemap: " + HOST + "/sitemap-records.xml",
@@ -618,6 +630,13 @@ const STATIC_SITEMAP = [
   "/.well-known/aziel.json",
   "/.well-known/person.jsonld",
   "/llms.txt",
+  LLMS_FULL_PATH,
+  INDEX_MD_PATH,
+  ATOM_PATH,
+  JSON_FEED_PATH,
+  CITE_BIB_PATH,
+  CITE_CSL_PATH,
+  TDMREP_PATH,
   "/ai.txt",
   AI_WELL_KNOWN_PATH,
   "/humans.txt",
@@ -1018,6 +1037,80 @@ export async function rssXml(env) {
   return (await rssDocument(env)).body;
 }
 
+function feedUpdated(items) {
+  if (items.length && items[0].instant && items[0].instant.iso) return items[0].instant.iso;
+  return SITE_LASTMOD + "T00:00:00Z";
+}
+
+/** Atom 1.0. Same items, order, authors, and descriptions as /rss.xml. */
+export function renderAtom(items) {
+  const lines = [
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+    "<feed xmlns=\"http://www.w3.org/2005/Atom\">",
+    "<title>Aziel Digital Library</title>",
+    "<link href=\"" + HOST + "/\" rel=\"alternate\" type=\"text/html\"/>",
+    "<link href=\"" + HOST + ATOM_PATH + "\" rel=\"self\" type=\"application/atom+xml\"/>",
+    "<id>" + HOST + ATOM_PATH + "</id>",
+    "<updated>" + feedUpdated(items) + "</updated>",
+    "<author><name>" + AUTHOR + "</name></author>",
+    "<subtitle>Uploads on the Aziel Digital Library. One item per Aziel Library or Corpus permalink. The date is the stored upload time.</subtitle>",
+  ];
+  for (const item of items) {
+    const url = HOST + item.path;
+    const shelf = shelfOfPaper(item.rec) === "aziel" ? "Aziel Library" : "Corpus";
+    const author = rssItemAuthor(item.rec);
+    lines.push("<entry>");
+    lines.push("<title>" + xmlText(item.title) + "</title>");
+    lines.push("<link href=\"" + xmlText(url) + "\" rel=\"alternate\"/>");
+    lines.push("<id>" + xmlText(url) + "</id>");
+    lines.push("<published>" + item.instant.iso + "</published>");
+    lines.push("<updated>" + item.instant.iso + "</updated>");
+    lines.push("<category term=\"" + xmlText(shelf) + "\"/>");
+    if (author) lines.push("<author><name>" + xmlText(author) + "</name></author>");
+    lines.push("<summary type=\"text\">" + xmlText(rssDescription(item.rec)) + "</summary>");
+    lines.push("</entry>");
+  }
+  lines.push("</feed>", "");
+  return lines.join("\n");
+}
+
+/** JSON Feed 1.1. Same items as /rss.xml. */
+export function renderJsonFeed(items) {
+  const feed = {
+    version: "https://jsonfeed.org/version/1.1",
+    title: "Aziel Digital Library",
+    home_page_url: HOST + "/",
+    feed_url: HOST + JSON_FEED_PATH,
+    description: "Uploads on the Aziel Digital Library. One item per Aziel Library or Corpus permalink. The date is the stored upload time.",
+    authors: [{ name: AUTHOR }],
+    items: items.map((item) => {
+      const url = HOST + item.path;
+      const author = rssItemAuthor(item.rec);
+      const row = {
+        id: url,
+        url,
+        title: String(item.title || ""),
+        content_text: rssDescription(item.rec),
+        date_published: item.instant.iso,
+        tags: [shelfOfPaper(item.rec) === "aziel" ? "Aziel Library" : "Corpus"],
+      };
+      if (author) row.authors = [{ name: author }];
+      return row;
+    }),
+  };
+  return feed;
+}
+
+export async function atomDocument(env) {
+  const items = rssItems(await collectSitemapRecords(env), await feedBlockedIds(env));
+  return { body: renderAtom(items), lastModified: items.length ? items[0].instant.rfc : "", items };
+}
+
+export async function jsonFeedDocument(env) {
+  const items = rssItems(await collectSitemapRecords(env), await feedBlockedIds(env));
+  return { body: JSON.stringify(renderJsonFeed(items), null, 2) + "\n", lastModified: items.length ? items[0].instant.rfc : "", items };
+}
+
 export function indexNowKeyBody() {
   return INDEXNOW_KEY;
 }
@@ -1391,10 +1484,19 @@ export function citeDoc(survival, outletCite, stamp, corpusTip) {
     sitemap_index: HOST + "/sitemap-index.xml",
     sitemap_records: HOST + "/sitemap-records.xml",
     rss: HOST + RSS_PATH,
+    atom: HOST + ATOM_PATH,
+    feed_json: HOST + JSON_FEED_PATH,
+    cite_bib: HOST + CITE_BIB_PATH,
+    cite_csl: HOST + CITE_CSL_PATH,
+    llms_full: HOST + LLMS_FULL_PATH,
+    index_md: HOST + INDEX_MD_PATH,
+    tdmrep: HOST + TDMREP_PATH,
     record_metadata: HOST + "/record/{record_id}/metadata.json",
     record_metadata_alias: HOST + "/record/{record_id}.json",
     record_llms: HOST + "/record/{record_id}/llms.txt",
     record_cite: HOST + "/record/{record_id}/cite.json",
+    record_bib: HOST + "/record/{record_id}/cite.bib",
+    record_csl: HOST + "/record/{record_id}/cite.csl.json",
     runtime_fraggate_list: HOST + "/runtime/v1/fraggate/list",
     runtime_llms: HOST + "/runtime/llms.txt",
     runtime_cite: HOST + "/runtime/cite.json",
