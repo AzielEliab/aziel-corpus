@@ -375,6 +375,7 @@ export function cardFromRecord(row) {
     subjects: String(row.subjects || ""),
     keywords: String(row.keywords || ""),
     filename: String(row.filename || ""),
+    quarantine_status: String(row.quarantine_status || "CLEAR"),
     href: "/record/" + id,
     metadata_url: "/record/" + id + "/metadata.json",
     llms_url: "/record/" + id + "/llms.txt",
@@ -442,7 +443,7 @@ export async function loadShelfCards(env, { limit = SHELF_INDEX_LIMIT } = {}) {
   if (!env || !env.DB || typeof env.DB.prepare !== "function") return [];
   const lim = Math.min(Math.max(Number(limit) || SHELF_INDEX_LIMIT, 1), SHELF_INDEX_LIMIT);
   const sql =
-    "SELECT record_id, title, author, library, content_sha256, chain_tip, created_utc, domain, subjects, keywords, filename, triad_combined, json_extract(review_json, '$.triad.triad_input') AS triad_input, zsolver_score, zsolver_status, zsolver_json FROM records WHERE IFNULL(shelf_hidden,0) = 0 AND UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE') ORDER BY created_utc DESC LIMIT ?";
+    "SELECT record_id, title, author, library, content_sha256, chain_tip, created_utc, domain, subjects, keywords, filename, quarantine_status, triad_combined, json_extract(review_json, '$.triad.triad_input') AS triad_input, zsolver_score, zsolver_status, zsolver_json FROM records WHERE IFNULL(shelf_hidden,0) = 0 AND UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE','TOMBSTONE') ORDER BY created_utc DESC LIMIT ?";
   // Schema fallbacks only. A D1 quota/limit error is not a schema problem, so it is
   // rethrown at once instead of burning two more reads.
   try {
@@ -486,7 +487,7 @@ export function searchPackedRecords(doc, { q, library, sort, author, domain, sub
   let rows = Array.isArray(doc && doc.records) ? doc.records.slice() : [];
   rows = rows.filter((r) => {
     const q = String(r.quarantine_status || "CLEAR").toUpperCase();
-    return q !== "POISON_SUSPECT" && q !== "QUARANTINE";
+    return q !== "POISON_SUSPECT" && q !== "QUARANTINE" && q !== "TOMBSTONE";
   });
   if (lib === "aziel" || lib === "corpus") {
     rows = rows.filter((r) => shelfOf(r) === lib);

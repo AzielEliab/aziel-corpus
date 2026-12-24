@@ -109,7 +109,9 @@ export function recordBody(payload) {
   const derived = payload.derived || [];
   if (!row) return "<div class=\"card\"><h2>Not found</h2><p>That record is not in the hosted corpus.</p></div>";
   const q = String(payload.quarantine_status || row.quarantine_status || (review && review.quarantine_status) || "CLEAR").toUpperCase();
-  const qBadge = q === "POISON_SUSPECT" || q === "QUARANTINE"
+  const qBadge = q === "TOMBSTONE"
+    ? "<span class=\"q-badge stop\">Tombstone — kept, not deleted</span>"
+    : q === "POISON_SUSPECT" || q === "QUARANTINE"
     ? "<span class=\"q-badge stop\">Quarantine — poison suspect (kept, not deleted)</span>"
     : q === "OPERATOR_FLAG" || q === "FLAGGED"
       ? "<span class=\"q-badge slow\">Operator flag — evidence still filed</span>"
@@ -119,7 +121,9 @@ export function recordBody(payload) {
     (sha ? "<p class=\"meta\">SHA-256 " + esc(sha) + "</p><p class=\"meta\">chain <a href=\"/v1/document-chain?record_id=" + esc(row.record_id) + "\">tip</a></p>" : "") +
     "<p class=\"meta\"><a href=\"/receipt/" + esc(row.record_id) + "\">receipt</a></p></details>";
   const open = "<p class=\"record-actions\"><a class=\"button\" href=\"/file/" + esc(row.record_id) + "\">Download</a><a class=\"button ghost\" href=\"/download?record=" + esc(row.record_id) + "\">Counted download</a>" + (sha ? "<a class=\"button ghost\" href=\"/download?hash=" + esc(sha) + "\">By hash</a><a class=\"button ghost\" href=\"/v1/docs/" + esc(sha) + "/download\">API hash</a>" : "") + "</p>";
-  const qBanner = (q === "POISON_SUSPECT" || q === "QUARANTINE")
+  const qBanner = q === "TOMBSTONE"
+    ? "<div class=\"q-banner\">Tombstone — kept, not deleted. This record is off the main library shelf. <a href=\"/tombstone/" + esc(row.record_id) + "\">Open the tombstone view</a>.</div>"
+    : (q === "POISON_SUSPECT" || q === "QUARANTINE")
     ? "<div class=\"q-banner\">Quarantine — poison suspect. The file is still downloadable for auditors. It was not deleted.</div>"
     : "";
   const liveReview = review ? applyApplicabilityToReview(review, row, row.library) : review;

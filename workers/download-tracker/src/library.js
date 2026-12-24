@@ -42,7 +42,7 @@ export function guestSession() {
 
 export function quarantineHiddenFromPublic(status) {
   const q = String(status || "CLEAR").toUpperCase();
-  return q === "POISON_SUSPECT" || q === "QUARANTINE";
+  return q === "POISON_SUSPECT" || q === "QUARANTINE" || q === "TOMBSTONE";
 }
 
 /** Latest Aziel-shelf record with the exact same subject key (succession, not topical fuzzy). */
@@ -143,7 +143,7 @@ export async function searchRecords(env, { q, library, sort, author, domain, sub
   // Oldest identical-SHA copies stay in D1/receipts but leave the public shelf.
   where.push("IFNULL(shelf_hidden,0) = 0");
   if (!includeQuarantine) {
-    where.push("UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE')");
+    where.push("UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE','TOMBSTONE')");
   }
   const authorFilter = String(author || "").trim();
   if (authorFilter) {
@@ -178,7 +178,7 @@ export async function searchRecords(env, { q, library, sort, author, domain, sub
     try {
       return (await env.DB.prepare(fallback).bind(...binds).all()).results || [];
     } catch {
-      fallback = fallback.replace(" AND UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE')", "");
+      fallback = fallback.replace(" AND UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE','TOMBSTONE')", "");
       try {
         return (await env.DB.prepare(fallback).bind(...binds).all()).results || [];
       } catch {
@@ -295,7 +295,7 @@ export async function listFacets(env, { library } = {}) {
   const lib = String(library || "all").toLowerCase();
   let sql = "SELECT author, domain, subjects, keywords FROM records";
   const binds = [];
-  const where = ["IFNULL(shelf_hidden,0) = 0"];
+  const where = ["IFNULL(shelf_hidden,0) = 0", "UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE','TOMBSTONE')"];
   if (lib === "aziel" || lib === "corpus") {
     where.push("library = ?");
     binds.push(lib);

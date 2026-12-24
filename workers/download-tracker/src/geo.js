@@ -1317,7 +1317,7 @@ export async function corpusTree(env, { rows: given } = {}) {
   if (Array.isArray(given)) return treeFromRows(given);
   try {
     rows = (await env.DB.prepare(
-      "SELECT record_id,title,library,domain,subjects,author,filename,created_utc FROM records WHERE IFNULL(shelf_hidden,0)=0 ORDER BY library, IFNULL(domain,''), IFNULL(subjects,''), title LIMIT 800"
+      "SELECT record_id,title,library,domain,subjects,author,filename,created_utc FROM records WHERE IFNULL(shelf_hidden,0)=0 AND UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE','TOMBSTONE') ORDER BY library, IFNULL(domain,''), IFNULL(subjects,''), title LIMIT 800"
     ).all()).results || [];
   } catch {
     rows = (await env.DB.prepare(
