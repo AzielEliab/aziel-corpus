@@ -297,10 +297,10 @@ function uploadInstant(value) {
 
 /** Real per-path lastmod from source-file git dates (ISO day). Fallback SITE_LASTMOD. */
 const PATH_LASTMOD = Object.freeze({
-  "/": "2026-11-27",
-  "/aziel": "2026-11-27",
-  "/software": "2026-11-27",
-  "/doors": "2026-11-27",
+  "/": "2026-12-24",
+  "/aziel": "2026-12-24",
+  "/software": "2026-12-24",
+  "/doors": "2026-12-24",
   "/AzielEliab": "2026-11-06",
   "/who": "2026-11-06",
   "/who-is": "2026-11-06",
@@ -316,8 +316,8 @@ const PATH_LASTMOD = Object.freeze({
   "/help/how-to-read-scores.txt": "2026-11-27",
   "/help/how-to-cite.txt": "2026-11-27",
   "/help/uploads.txt": "2026-11-27",
-  "/runtime": "2026-11-27",
-  "/how-its-scored": "2026-11-27",
+  "/runtime": "2026-12-24",
+  "/how-its-scored": "2026-12-24",
 });
 
 /**
