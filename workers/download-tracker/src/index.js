@@ -44,6 +44,7 @@ import { handleDonate, DONATE_PATH } from "./donate.js";
 import { handleDonateQr, isDonateQrPath } from "./donate-qr.js";
 import { handleWitness, isWitnessPath } from "./witness.js";
 import { handleVoynich, isVoynichPath } from "./voynich.js";
+import { isMarginPath, marginResponseBody } from "./margin-marks.js";
 import { handleReceipts, isReceiptsPath } from "./action-receipts.js";
 import { handleReceiptPort, isReceiptPortPath } from "./receipt-port.js";
 import { locksetFile } from "./ingest-receipt.js";
@@ -565,6 +566,18 @@ async function handleFetch(request, env, ctx) {
         }, 405);
       }
       return handleVoynich(request);
+    }
+    if (isMarginPath(earlyPath)) {
+      if (!isReadMethod(request.method)) {
+        return json({ ok: false, error: "read only", written: false }, 405);
+      }
+      const doc = marginResponseBody(earlyPath);
+      const headers = {
+        "Cache-Control": HTML_CACHE_CONTROL,
+        "X-Robots-Tag": "index, follow",
+        ...corsHeaders(),
+      };
+      return crawlResponse(request, request.method === "HEAD" ? "" : doc.body, doc.type, headers);
     }
     if (isReceiptsPath(earlyPath) && (isReadMethod(request.method) || request.method === "POST")) {
       return handleReceipts(request, env);
