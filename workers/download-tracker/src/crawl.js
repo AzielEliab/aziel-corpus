@@ -297,10 +297,10 @@ function uploadInstant(value) {
 
 /** Real per-path lastmod from source-file git dates (ISO day). Fallback SITE_LASTMOD. */
 const PATH_LASTMOD = Object.freeze({
-  "/": "2026-11-27",
-  "/aziel": "2026-11-27",
-  "/software": "2026-11-27",
-  "/doors": "2026-11-27",
+  "/": "2026-12-24",
+  "/aziel": "2026-12-24",
+  "/software": "2026-12-24",
+  "/doors": "2026-12-24",
   "/AzielEliab": "2026-11-06",
   "/who": "2026-11-06",
   "/who-is": "2026-11-06",
@@ -316,8 +316,8 @@ const PATH_LASTMOD = Object.freeze({
   "/help/how-to-read-scores.txt": "2026-11-27",
   "/help/how-to-cite.txt": "2026-11-27",
   "/help/uploads.txt": "2026-11-27",
-  "/runtime": "2026-11-27",
-  "/how-its-scored": "2026-11-27",
+  "/runtime": "2026-12-24",
+  "/how-its-scored": "2026-12-24",
 });
 
 /**
@@ -778,7 +778,7 @@ function hiddenShelf(row) {
 
 function quarantined(row) {
   const q = String((row && row.quarantine_status) || "").toUpperCase();
-  return q === "POISON_SUSPECT" || q === "QUARANTINE";
+  return q === "POISON_SUSPECT" || q === "QUARANTINE" || q === "TOMBSTONE";
 }
 
 /** A hidden or quarantined reading from any source sticks. CLEAR does not reopen it. */
@@ -826,7 +826,7 @@ async function d1SitemapRecords(env) {
   if (!env || !env.DB || typeof env.DB.prepare !== "function") return [];
   try {
     return (await env.DB.prepare(
-      "SELECT record_id, created_utc, library FROM records WHERE IFNULL(shelf_hidden,0)=0 ORDER BY CASE WHEN lower(library)='aziel' THEN 0 ELSE 1 END, created_utc DESC LIMIT ?"
+      "SELECT record_id, created_utc, library, quarantine_status FROM records WHERE IFNULL(shelf_hidden,0)=0 AND UPPER(IFNULL(quarantine_status,'CLEAR')) NOT IN ('POISON_SUSPECT','QUARANTINE','TOMBSTONE') ORDER BY CASE WHEN lower(library)='aziel' THEN 0 ELSE 1 END, created_utc DESC LIMIT ?"
     ).bind(RECORD_SITEMAP_CAP).all()).results || [];
   } catch {
     try {
@@ -885,7 +885,12 @@ function pushRecordLocs(rows, rec, { aliasJson = false } = {}) {
 export async function sitemapRecordsXml(env) {
   const rows = [];
   const recs = await collectSitemapRecords(env);
-  for (const r of recs) pushRecordLocs(rows, r, { aliasJson: true });
+  let blocked = new Set();
+  try { blocked = await feedBlockedIds(env); } catch { blocked = new Set(); }
+  for (const r of recs) {
+    if (feedRowBlocked(r) || blocked.has(String(r.record_id || ""))) continue;
+    pushRecordLocs(rows, r, { aliasJson: true });
+  }
   return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
     + rows.map((u) => sitemapUrl(u.loc, u.lastmod)).join("\n")
     + "\n</urlset>\n";
@@ -926,7 +931,7 @@ async function feedBlockedIds(env) {
   if (!env || !env.DB || typeof env.DB.prepare !== "function") throw rssGateUnavailable();
   try {
     const res = await env.DB.prepare(
-      "SELECT record_id, shelf_hidden, quarantine_status FROM records WHERE IFNULL(shelf_hidden,0) != 0 OR UPPER(IFNULL(quarantine_status,'CLEAR')) IN ('POISON_SUSPECT','QUARANTINE')"
+      "SELECT record_id, shelf_hidden, quarantine_status FROM records WHERE IFNULL(shelf_hidden,0) != 0 OR UPPER(IFNULL(quarantine_status,'CLEAR')) IN ('POISON_SUSPECT','QUARANTINE','TOMBSTONE')"
     ).all();
     if (!res || res.success !== true || !Array.isArray(res.results)) throw rssGateUnavailable();
     const rows = res.results;
@@ -1174,7 +1179,12 @@ export async function sitemapXml(env) {
   try {
     const recs = await collectSitemapRecords(env);
     newestRssDay = newestUploadDay(recs);
-    for (const r of recs) pushRecordLocs(rows, r);
+    let blocked = new Set();
+    try { blocked = await feedBlockedIds(env); } catch { blocked = new Set(); }
+    for (const r of recs) {
+      if (feedRowBlocked(r) || blocked.has(String(r.record_id || ""))) continue;
+      pushRecordLocs(rows, r);
+    }
   } catch (e) {
     // A quota-starved sitemap with no records would tell crawlers every record is gone. 503 instead.
     rethrowIfQuota(e, "sitemap.xml");

@@ -11,6 +11,8 @@ test("site HTML gets runtime-style headers and keeps inline scripts allowed", ()
   assert.match(CORPUS_HTML_CSP, /script-src 'unsafe-inline'/);
   assert.match(CORPUS_HTML_CSP, /frame-ancestors 'none'/);
   assert.match(CORPUS_HTML_CSP, /media-src 'self'/);
+  assert.match(CORPUS_HTML_CSP, /frame-src 'self'/);
+  assert.match(CORPUS_HTML_CSP, /object-src 'self'/);
   assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
   assert.equal(res.headers.get("X-Frame-Options"), "DENY");
   assert.equal(res.headers.get("Referrer-Policy"), "no-referrer");
@@ -24,6 +26,7 @@ test("untrusted library HTML keeps CSP sandbox", () => {
   }));
   assert.equal(res.headers.get("Content-Security-Policy"), "sandbox");
   assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(res.headers.get("X-Frame-Options"), "SAMEORIGIN");
   assert.equal(res.headers.get("Strict-Transport-Security"), CORPUS_HSTS);
 });
 

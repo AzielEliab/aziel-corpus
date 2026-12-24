@@ -618,10 +618,13 @@ async function handleFetch(request, env, ctx) {
     if (authed) return attachVid(authed);
 
     const fileMatch = url.pathname.match(/^\/file\/([^/]+)\/?$/);
-    if (fileMatch && request.method === "GET") {
+    if (fileMatch && (request.method === "GET" || request.method === "HEAD")) {
       const id = decodeURIComponent(fileMatch[1]);
-      if (normalizeContentHash(id)) return attachVid(await serveFileByHash(env, id));
-      return attachVid(await serveFile(env, id));
+      const served = normalizeContentHash(id) ? await serveFileByHash(env, id) : await serveFile(env, id);
+      if (request.method === "HEAD") {
+        return attachVid(new Response(null, { status: served.status, headers: served.headers }));
+      }
+      return attachVid(served);
     }
 
     if ((url.pathname === "/install.sh" || url.pathname === "/install.sh/") && request.method === "GET") {

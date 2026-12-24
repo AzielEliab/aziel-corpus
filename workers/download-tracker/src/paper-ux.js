@@ -408,7 +408,7 @@ export function readerKind({ contentType = "", filename = "", body = "" } = {}) 
 /** Browser can paint these from GET /file without a download prompt. */
 export function fileOpensInline(contentType, filename) {
   const kind = readerKind({ contentType, filename, body: "" });
-  return kind === "pdf" || kind === "image" || kind === "audio" || kind === "video" || kind === "html";
+  return kind === "pdf" || kind === "image" || kind === "audio" || kind === "video" || kind === "html" || kind === "text";
 }
 
 export function opaqueFileLabel({ contentType = "", filename = "" } = {}) {
@@ -579,8 +579,8 @@ function viewFrame(kind, src, title) {
   const href = esc(src);
   if (kind === "pdf") {
     const withHash = href.includes("#") ? href : href + "#view=FitH";
-    return "<div class=\"paper-view\">" + stageHtml("pdf", "framed", "<iframe class=\"paper-embed paper-pdf\" src=\"" + withHash + "\" title=\"" + label + "\"></iframe>") + "</div>"
-      + "<p class=\"muted paper-view-note\">PDF pages open in the browser viewer, fit to the pane width. If this pane stays blank, this browser did not paint the PDF. Download stays below.</p>";
+    return "<div class=\"paper-view\">" + stageHtml("pdf", "framed", "<iframe class=\"paper-embed paper-pdf\" src=\"" + withHash + "\" title=\"" + label + "\"><p><a href=\"" + href + "\">Open the PDF</a></p></iframe>") + "</div>"
+      + "<p class=\"muted paper-view-note\">PDF pages open in the browser viewer, fit to the pane width. If this pane stays blank, <a href=\"" + href + "\">open the PDF</a>. Download stays below.</p>";
   }
   if (kind === "image") {
     return "<div class=\"paper-view\">" + stageHtml("image", "framed", "<img class=\"paper-embed paper-image\" src=\"" + href + "\" alt=\"" + label + "\">") + "</div>";

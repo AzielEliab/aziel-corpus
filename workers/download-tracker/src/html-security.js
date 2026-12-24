@@ -24,6 +24,8 @@ export const CORPUS_HTML_CSP = [
   "media-src 'self' https: blob:",
   "connect-src 'self' https:",
   "font-src 'self'",
+  "frame-src 'self'",
+  "object-src 'self'",
 ].join("; ");
 
 export function applyHtmlSecurity(response) {
@@ -34,7 +36,14 @@ export function applyHtmlSecurity(response) {
   if (!headers.get("Content-Security-Policy")) headers.set("Content-Security-Policy", CORPUS_HTML_CSP);
   headers.set("Strict-Transport-Security", CORPUS_HSTS);
   if (!headers.get("X-Content-Type-Options")) headers.set("X-Content-Type-Options", "nosniff");
-  if (!headers.get("X-Frame-Options")) headers.set("X-Frame-Options", "DENY");
+  const csp = headers.get("Content-Security-Policy") || "";
+  const sandboxedFile = /(?:^|;)\s*sandbox(?:\s|;|$)/i.test(csp);
+  if (sandboxedFile) {
+    // Library HTML files are framed by the reader. SAMEORIGIN keeps them embeddable here only.
+    headers.set("X-Frame-Options", "SAMEORIGIN");
+  } else if (!headers.get("X-Frame-Options")) {
+    headers.set("X-Frame-Options", "DENY");
+  }
   if (!headers.get("Referrer-Policy")) headers.set("Referrer-Policy", "no-referrer");
   headers.set("Content-Signal", CONTENT_SIGNAL);
   return new Response(response.body, {
