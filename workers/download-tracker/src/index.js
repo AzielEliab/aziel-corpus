@@ -81,6 +81,7 @@ function barePath(pathname) {
 export function isPageView(pathname) {
   const path = barePath(pathname);
   if (path === "/" || path === "/search") return true;
+  if (path.startsWith("/cards/") || path.startsWith("/og/")) return false;
   if (path === "/record" || path.startsWith("/record/")) return true;
   if (path.startsWith("/azielcorpus/") || path.startsWith("/aziellibrary/")) return true;
   if (path.startsWith("/help")) return true;

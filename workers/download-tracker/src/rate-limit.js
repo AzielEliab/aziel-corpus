@@ -184,6 +184,7 @@ export function isRateExemptPath(pathname) {
   const path = String(pathname || "").replace(/\/+$/, "") || "/";
   if (SEO_PATHS.has(path)) return true;
   if (path.startsWith("/assets/")) return true;
+  if (path.startsWith("/cards/") || path.startsWith("/og/")) return true;
   if (path.startsWith("/spectral-samples/")) return true;
   return !isFanoutPath(path, "GET");
 }

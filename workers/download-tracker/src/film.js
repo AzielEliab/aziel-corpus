@@ -5,6 +5,7 @@
  * Author: Aziel Eliab.
  */
 import { CANON_HOST, HUB_PERSON_ID, websiteNode, siteFooterHtml, AZIEL_HANDLES_PATH } from "./seo.js";
+import { resolveShareCard } from "./share-cards.js";
 import { personNode } from "./identity.js";
 import { VOYNICH_LABEL, VOYNICH_PATH } from "./voynich-housing.js";
 import { RECEIPTS_TAB_LABEL, RECEIPTS_TAB_PATH } from "./receipt-aggregate.js";
@@ -183,7 +184,8 @@ function filmJsonLd() {
 /** Sole document for GET /. Film theater plus the shared ecosystem footer. No library chrome, brandrow, or shelf HTML. */
 export function filmTheaterHtml() {
   const canonical = CANON_HOST + "/";
-  const image = CANON_HOST + FILM_OG_PATH;
+  const card = resolveShareCard({ path: "/", title: FILM_TITLE });
+  const image = card.image;
   const ldOpen = "<" + "script type=\"application/ld+json\">";
   const ldClose = "</" + "script>";
   return `<!doctype html>
@@ -206,12 +208,16 @@ ${theaterHashScript()}
 <meta property="og:description" content="${esc(FILM_DESCRIPTION)}">
 <meta property="og:url" content="${esc(canonical)}">
 <meta property="og:image" content="${esc(image)}">
+<meta property="og:image:secure_url" content="${esc(image)}">
+<meta property="og:image:type" content="image/png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${esc(card.alt)}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${esc(FILM_TITLE)}">
 <meta name="twitter:description" content="${esc(FILM_DESCRIPTION)}">
 <meta name="twitter:image" content="${esc(image)}">
+<meta name="twitter:image:alt" content="${esc(card.alt)}">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=IBM+Plex+Mono:wght@400;500&display=swap">

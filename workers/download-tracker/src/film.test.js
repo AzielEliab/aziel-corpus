@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import {
   FILM_GRAIN_PATH,
   FILM_MP4_PATH,
-  FILM_OG_PATH,
   FILM_POSTER_PATH,
   LIBRARY_HUB_PATH,
   filmTheaterHtml,
@@ -47,7 +46,16 @@ test("film theater document is the front door only", () => {
   assert.match(html, new RegExp(FILM_MP4_PATH.replace(/\//g, "\\/")));
   assert.match(html, new RegExp(FILM_POSTER_PATH.replace(/\//g, "\\/")));
   assert.match(html, new RegExp(FILM_GRAIN_PATH.replace(/\//g, "\\/")));
-  assert.match(html, new RegExp(FILM_OG_PATH.replace(/\//g, "\\/")));
+  assert.match(html, /property="og:image" content="https:\/\/www\.azielcorpuslibrary\.net\/cards\/home\.png"/);
+  assert.match(html, /property="og:image:width" content="1200"/);
+  assert.match(html, /property="og:image:height" content="630"/);
+  assert.match(html, /property="og:image:alt" content="Aziel Corpus Library share card/);
+  assert.match(html, /name="twitter:card" content="summary_large_image"/);
+  assert.match(html, /name="twitter:image" content="https:\/\/www\.azielcorpuslibrary\.net\/cards\/home\.png"/);
+  assert.doesNotMatch(html, /property="og:image" content="[^"]*\/film\/og\.jpg"/);
+  const alts = [...html.matchAll(/og:image:alt" content="([^"]*)"/g)].map((m) => m[1]);
+  assert.ok(alts.length);
+  for (const alt of alts) assert.doesNotMatch(alt, /Indiana|Collin Horton|15:20/);
   assert.match(html, /https:\/\/www\.azieleliab\.com\/#aziel/);
   const head = html.slice(0, html.indexOf("</head>"));
   const body = html.slice(html.indexOf("<body>"), html.lastIndexOf("</body>"));
