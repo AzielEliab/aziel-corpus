@@ -406,6 +406,45 @@ a.runtime-muted:hover{color:var(--ink)}
 .map-tools input,.map-tools select{min-height:44px;width:100%}
 input[type=range]{width:100%;min-height:44px;accent-color:var(--gold)}
 #worldMap{width:100%;height:auto;background:#16130f;border:1px solid var(--line);border-radius:10px;touch-action:none;display:block}
+.constellation-card{display:flex;flex-direction:column;gap:12px}
+.constellation-legend{display:flex;flex-wrap:wrap;gap:10px 16px;list-style:none;margin:0;padding:0}
+.constellation-legend li{display:inline-flex;align-items:center;gap:8px;min-height:44px}
+.constellation-legend .swatch{width:22px;height:4px;border-radius:999px;display:inline-block}
+.constellation-legend .swatch.domain{background:#c9a227}
+.constellation-legend .swatch.subject{background:#8fbf9f}
+.constellation-legend .swatch.tag{background:#d08ad0}
+.constellation-jumps{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;-webkit-overflow-scrolling:touch}
+.constellation-jumps .chip{flex:0 0 auto}
+.constellation-board{position:relative;background:#100e0b;border:1px solid var(--line);border-radius:16px;overflow:hidden;touch-action:none;height:min(72dvh,820px);min-height:320px}
+.constellation-board svg{width:100%;height:100%;display:block;touch-action:none;cursor:grab;background:#100e0b}
+.constellation-board svg:active{cursor:grabbing}
+.constellation-zoom{position:absolute;top:10px;right:10px;z-index:2;display:flex;gap:8px}
+.constellation-zoom .button{width:auto;min-width:44px;min-height:44px;padding:0 12px;white-space:nowrap;flex:0 0 auto}
+.constellation-node{cursor:pointer}
+.constellation-node text{fill:#efe6d6;text-anchor:middle;font-family:inherit}
+.constellation-label-hub{font-weight:700}
+.constellation-record circle{fill:#c9a227}
+.constellation-record.aziel circle{fill:#6b3fa0}
+.constellation-domain circle{fill:#efe6d6}
+.constellation-subject circle{fill:#8fbf9f}
+.constellation-tag circle{fill:#d08ad0}
+.constellation-node .constellation-hit{fill:transparent;stroke:none}
+.constellation-node.is-on circle:not(.constellation-hit){stroke:#14110a;stroke-width:2.5}
+.constellation-board svg:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+.constellation-edge-domain{stroke:#c9a227;stroke-opacity:.4;stroke-width:1.25}
+.constellation-edge-subject{stroke:#8fbf9f;stroke-opacity:.75;stroke-width:1.6}
+.constellation-edge-tag{stroke:#d08ad0;stroke-opacity:.8;stroke-width:1.4;stroke-dasharray:5 4}
+#constellation.is-overview text.constellation-label-record{display:none}
+#constellation.is-focus .constellation-edge{opacity:.15}
+#constellation.is-focus .constellation-node{opacity:.4}
+#constellation.is-focus .constellation-edge.is-on,#constellation.is-focus .constellation-node.is-on{opacity:1}
+.constellation-detail h2{margin-top:0}
+.constellation-links{list-style:none;margin:8px 0 0;padding:0}
+.constellation-links a{display:inline-flex;align-items:center;min-height:44px}
+@media (max-width:720px){
+  .constellation-board{height:62dvh;min-height:280px}
+  .constellation-zoom{top:8px;right:8px}
+}
 .event-row{padding:10px 0;border-bottom:1px solid var(--line);min-height:44px}
 table.plain{width:100%;max-width:100%;border-collapse:collapse;table-layout:fixed}
 table.plain th,table.plain td{text-align:left;vertical-align:top;padding:10px 8px;border-bottom:1px solid var(--line);color:var(--ink);overflow-wrap:anywhere;word-break:break-word}
@@ -581,7 +620,7 @@ export function brandCountPills({ views, downloads, nodes, liveNodes, nodesUnkno
 
 /** Left-edge sigil drawer. Pattern and Runtime stay off chrome. Login/Sign up live in the top bar. */
 export function sigilNavHtml() {
-  return `<div class="sigil-nav-scrim" id="sigilNavScrim" hidden aria-hidden="true"></div><nav class="nav2 quiet" id="sigilNav" hidden><a href="${LIBRARY_HUB_PATH}">Search</a><span class="sep">|</span><a href="/aziel-library">Aziel Library</a><span class="sep">|</span><a href="/corpus">Corpus</a><span class="sep">|</span><a href="/voynich">voynich</a><span class="sep">|</span><a href="/software">Software</a><span class="sep">|</span><a href="${DOORS_PATH}">Doors</a><span class="sep">|</span><a href="/how-its-scored">How it's scored</a><span class="sep">|</span><a href="/tree">Tree</a><span class="sep">|</span><a href="/map">Map</a><span class="sep">|</span><a href="/historical">Historical</a><span class="sep">|</span><a href="/forensics">Forensics</a><span class="sep">|</span><a class="nav-aziel" href="${ABOUT_PATH}">${ABOUT_NAV_LABEL}</a><span class="sep">|</span><a class="nav-aziel" href="${AZIEL_HANDLES_PATH}">Aziel</a><span class="sep">|</span><a href="/receipts">Receipts</a><span class="sep">|</span><a href="/donate">Donate</a><span class="sep">|</span><a href="/upload">Upload</a></nav>`;
+  return `<div class="sigil-nav-scrim" id="sigilNavScrim" hidden aria-hidden="true"></div><nav class="nav2 quiet" id="sigilNav" hidden><a href="${LIBRARY_HUB_PATH}">Search</a><span class="sep">|</span><a href="/aziel-library">Aziel Library</a><span class="sep">|</span><a href="/corpus">Corpus</a><span class="sep">|</span><a href="/voynich">voynich</a><span class="sep">|</span><a href="/software">Software</a><span class="sep">|</span><a href="${DOORS_PATH}">Doors</a><span class="sep">|</span><a href="/how-its-scored">How it's scored</a><span class="sep">|</span><a href="/tree">Tree</a><span class="sep">|</span><a href="/constellation">Constellation</a><span class="sep">|</span><a href="/map">Map</a><span class="sep">|</span><a href="/historical">Historical</a><span class="sep">|</span><a href="/forensics">Forensics</a><span class="sep">|</span><a class="nav-aziel" href="${ABOUT_PATH}">${ABOUT_NAV_LABEL}</a><span class="sep">|</span><a class="nav-aziel" href="${AZIEL_HANDLES_PATH}">Aziel</a><span class="sep">|</span><a href="/receipts">Receipts</a><span class="sep">|</span><a href="/donate">Donate</a><span class="sep">|</span><a href="/upload">Upload</a></nav>`;
 }
 
 /** Session-only dismissal for the sigil "click me" callout. Not a cookie. */

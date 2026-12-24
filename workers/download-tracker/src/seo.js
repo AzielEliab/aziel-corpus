@@ -128,6 +128,7 @@ export const TAB_PATHS = Object.freeze([
   Object.freeze({ href: "/runtime", label: "Runtime" }),
   Object.freeze({ href: "/how-its-scored", label: "How it's scored" }),
   Object.freeze({ href: "/tree", label: "Tree" }),
+  Object.freeze({ href: "/constellation", label: "Constellation" }),
   Object.freeze({ href: "/map", label: "Map" }),
   Object.freeze({ href: "/historical", label: "Historical" }),
   Object.freeze({ href: "/forensics", label: "Forensics" }),
@@ -443,6 +444,7 @@ export function defaultDescription(kind, runtimeVersion) {
   if (kind === "map") return "Temporal map of Aziel Digital Library. Event pins from corpus evidence. Author Aziel Eliab.";
   if (kind === "gazetteer") return "World gazetteer for Aziel Digital Library. GeoNames CC BY 4.0 place lookup. Author Aziel Eliab.";
   if (kind === "tree") return "Evidence-based corpus tree for Aziel Digital Library. Author Aziel Eliab.";
+  if (kind === "constellation") return "Constellation of filed records for Aziel Digital Library. Shared domain, subject, and tag lines from stored fields. Links are never invented. Author Aziel Eliab.";
   if (kind === "health") return "Live health dashboard for Aziel Digital Library hosted MASTER. Author Aziel Eliab.";
   if (kind === "forensics" || kind === "intelligence") return "Hosted forensics, OCR, SpectralLock lenses, and Whisper transcription for Aziel Digital Library. SpectralLock leftover-bytes recover is honest; /v1/unredact cites revision_graph; /v1/recover is universal NO-LIE LIVE/SLOT; /v1/handwriting is ink heuristics; opaque empty refuses SL-UNREDACT-OPAQUE; corpus OCR recovers leftover bytes honestly. Author Aziel Eliab.";
   if (kind === "ocr") return "Hosted OCR and advisory SpectralLock lenses for Aziel Digital Library. Leftover container bytes recover honestly; /v1/unredact revision graph; /v1/recover universal (NO-LIE LIVE/SLOT); /v1/handwriting ink heuristics; opaque rewrite refuses SL-UNREDACT-OPAQUE; corpus OCR recovers leftover bytes honestly. Author Aziel Eliab.";
