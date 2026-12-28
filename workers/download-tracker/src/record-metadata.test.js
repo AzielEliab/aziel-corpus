@@ -133,19 +133,19 @@ function metadataEnv(seedRows = []) {
       },
       async all() {
         if (/FROM document_ledger WHERE record_id=\?/i.test(sql)) {
-          return { results: docLedger.filter((e) => e.record_id === self.binds[0]).slice() };
+          return { success: true, results: docLedger.filter((e) => e.record_id === self.binds[0]).slice() };
         }
         if (/FROM records/i.test(sql) && /record_id>\?/i.test(sql)) {
           const after = String(self.binds[0] || "");
-          return { results: records.filter((r) => r.record_id > after).sort((a, b) => a.record_id.localeCompare(b.record_id)) };
+          return { success: true, results: records.filter((r) => r.record_id > after).sort((a, b) => a.record_id.localeCompare(b.record_id)) };
         }
         if (/FROM records/i.test(sql)) {
-          return { results: records.slice().sort((a, b) => a.record_id.localeCompare(b.record_id)) };
+          return { success: true, results: records.slice().sort((a, b) => a.record_id.localeCompare(b.record_id)) };
         }
         if (/FROM ledger/i.test(sql)) {
-          return { results: ledger.slice() };
+          return { success: true, results: ledger.slice() };
         }
-        return { results: [] };
+        return { success: true, results: [] };
       },
     };
     return self;

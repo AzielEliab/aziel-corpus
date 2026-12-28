@@ -618,10 +618,13 @@ async function handleFetch(request, env, ctx) {
     if (authed) return attachVid(authed);
 
     const fileMatch = url.pathname.match(/^\/file\/([^/]+)\/?$/);
-    if (fileMatch && request.method === "GET") {
+    if (fileMatch && (request.method === "GET" || request.method === "HEAD")) {
       const id = decodeURIComponent(fileMatch[1]);
-      if (normalizeContentHash(id)) return attachVid(await serveFileByHash(env, id));
-      return attachVid(await serveFile(env, id));
+      const served = normalizeContentHash(id) ? await serveFileByHash(env, id) : await serveFile(env, id);
+      if (request.method === "HEAD") {
+        return attachVid(new Response(null, { status: served.status, headers: served.headers }));
+      }
+      return attachVid(served);
     }
 
     if ((url.pathname === "/install.sh" || url.pathname === "/install.sh/") && request.method === "GET") {
@@ -844,7 +847,29 @@ async function handleFetch(request, env, ctx) {
       return crawlResponse(request, sitemapIndexXml(), MIME.xml, { "Cache-Control": SEO_CACHE_CONTROL, "Last-Modified": new Date().toUTCString(), ...corsHeaders() });
     }
     if (isReadMethod(request.method) && crawlPath === "/sitemap-records.xml") {
-      const xml = await sitemapRecordsXml(env);
+      let xml;
+      try {
+        xml = await sitemapRecordsXml(env);
+      } catch (e) {
+        if (isQuotaError(e) || isTransientOverload(e)) throw e;
+        if (e && e.code === "RSS_GATE_UNAVAILABLE") {
+          return new Response(JSON.stringify({
+            ok: false,
+            error: "temporarily unavailable: record sitemap shelf check failed",
+            code: "RSS_GATE_UNAVAILABLE",
+            author: "Aziel Eliab",
+          }, null, 2), {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Retry-After": "30",
+              "Cache-Control": "no-store",
+              ...corsHeaders(),
+            },
+          });
+        }
+        throw e;
+      }
       return crawlResponse(request, xml, MIME.xml, { "Cache-Control": SEO_CACHE_CONTROL, "Last-Modified": new Date().toUTCString(), ...corsHeaders() });
     }
     if (isReadMethod(request.method) && (crawlPath === "/mcp.json" || crawlPath === "/.well-known/mcp.json")) {

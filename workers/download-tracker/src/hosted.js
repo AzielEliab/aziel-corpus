@@ -62,6 +62,7 @@ import {
   readerKind,
 } from "./paper-ux.js";
 import { READER_FILE_CAP, oversizeReaderReason, readerWantsBytes } from "./office-extract.js";
+import { findTombstonedPaper, handleTombstonePages } from "./tombstone.js";
 
 function intelScripts() {
   var c = [104,116,116,112,115,58,47,47,99,100,110,46,106,115,100,101,108,105,118,114,46,110,101,116,47,110,112,109,47,116,101,115,115,101,114,97,99,116,46,106,115,64,53,47,100,105,115,116,47,116,101,115,115,101,114,97,99,116,46,109,105,110,46,106,115];
@@ -293,6 +294,9 @@ export async function handleHosted(request, url, env, ctx, signed, stats) {
     // pages that can still answer from the packed snapshot (/tree, /record from packed cards).
     try { await ensureSchema(env); } catch (e) { if (!isQuotaError(e) && !isTransientOverload(e)) throw e; }
   }
+
+  const tombstonePage = await handleTombstonePages(request, url, env, signed, page, pageHtml);
+  if (tombstonePage) return tombstonePage;
 
   if (read && parseRecordMetadataPath(path)) {
     return serveRecordMetadata(env, path);
@@ -851,6 +855,9 @@ export async function handleHosted(request, url, env, ctx, signed, stats) {
       }
       card = hit && !hit.alias ? hit.row : findPaperBySlug(records, paperPath.shelf, paperPath.slug);
     } catch (e) { rethrowIfQuota(e, "paper-permalink"); card = null; }
+    if (!card) {
+      try { card = await findTombstonedPaper(env, paperPath.shelf, paperPath.slug); } catch { card = null; }
+    }
     if (!card) return pageHtml(page("Not found", recordBody({ row: null, events: [] }), { signed, path, kind: "record" }), { status: 404 });
     const row = await loadHostedRecordRow(env, card.record_id);
     return servePaperPage(request, env, ctx, signed, row, { permalink: card.permalink, pageNum: paperPath.page, path });

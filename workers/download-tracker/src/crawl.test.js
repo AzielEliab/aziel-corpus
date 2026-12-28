@@ -135,6 +135,7 @@ test("sitemap.xml lists key routes and uses XML mime helper", async () => {
           bind() { return this; },
           async all() {
             return {
+              success: true,
               results: [
                 { record_id: "AZDOC-AZIEL1", created_utc: "2026-08-01T00:00:00Z", library: "aziel" },
                 { record_id: "AZDOC-CORPUS1", created_utc: "2026-07-01", library: "corpus" },
@@ -707,7 +708,7 @@ test("sitemap lists every packed index id, including rows the old 400-cap D1 win
       prepare() {
         return {
           bind(n) { bound = n; return this; },
-          async all() { return { results: d1Window }; },
+          async all() { return { success: true, results: d1Window }; },
         };
       },
     },
@@ -825,7 +826,7 @@ test("IndexNow key file equals the key, robots allow it, and host sitemap lastmo
         return {
           bind() { return this; },
           async all() {
-            return { results: [{ record_id: "AZDOC-NODATE", created_utc: "", library: "aziel" }] };
+            return { success: true, results: [{ record_id: "AZDOC-NODATE", created_utc: "", library: "aziel" }] };
           },
         };
       },
@@ -928,7 +929,7 @@ test("sitemap lists the slug URL for every record with a permalink; slugless D1 
   ];
   const d1Only = { record_id: "AZDOC-0000000D1000", created_utc: "2026-07-03T00:00:00Z", library: "aziel" };
   const env = {
-    DB: { prepare() { return { bind() { return this; }, async all() { return { results: [d1Only] }; } }; } },
+    DB: { prepare() { return { bind() { return this; }, async all() { return { success: true, results: [d1Only] }; } }; } },
     DOWNLOADS: {
       async get() { return JSON.stringify({ key: LIBRARY_INDEX_KEY, version: 1, records: packed }); },
       async put() {},

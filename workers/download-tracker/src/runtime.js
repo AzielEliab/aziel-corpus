@@ -20,6 +20,7 @@ import { continueMetadataBackfill, metadataBackfillStatus, receiptForJsonMetadat
 import { continuePaperBackfill, paperBackfillStatus } from "./paper-ux.js";
 import { continueContentHashRepair, contentHashRepairStatus, sampleContentHashIntegrity } from "./content-hash-repair.js";
 import { isOperatorRequest } from "./rate-limit.js";
+import { handleTombstoneApi } from "./tombstone.js";
 import { receiptForMediaRun, isMediaRunId } from "./media.js";
 import { continueVerifyGeo, geoVerifyStatus, GEO_PIN_NOTE } from "./geo.js";
 import {
@@ -253,6 +254,11 @@ function openapi() {
       "/v1/jeeves/upload": { post: { summary: "Ask Jeeves Add — same ingest as the shelf (structure, SPRE × CLCE × PhysLing, Bayesian). Signed-in public writes Corpus / azcorpus; operator writes live hub Aziel Library / azlibrary.", operationId: "jeevesUpload" } },
       "/v1/operator/library-ingest": { post: { summary: "Operator Aziel Library ingest (SOFTWARE-SITE-DOSSIER-1.0). Same ingestRecord pipeline as Jeeves/shelf. Requires X-Aziel-Operator-Token or operator session. Writes live hub azlibrary only. Idempotent same-SHA; exact-same-subject supersedes. Writes discovery metadata sidecar in the same ingest. No public write hole.", operationId: "operatorLibraryIngest" } },
       "/v1/operator/hash-resync": { post: { summary: "Operator repair: recompute content_sha256 from the exact bytes GET /file serves. Body {record_ids:[AZDOC-…]} or {all:true} or {known:true} for the 9 confirmed live mismatches. Updates D1 + packed library:index:v1. Append-only discovery tip. Never rewrites file bytes. Requires X-Aziel-Operator-Token.", operationId: "operatorHashResync" } },
+      "/v1/tombstone": { get: { summary: "Non-delete tombstone shelf. Tombstoned records stay stored and viewable here and are omitted from the main library catalog. never_delete true.", operationId: "tombstoneIndex" } },
+      "/v1/tombstone/{record_id}": { get: { summary: "One tombstoned record with reason, receipt hashes, and original record data. The paper is not deleted.", operationId: "tombstoneRecord", parameters: [{ name: "record_id", in: "path", required: true, schema: { type: "string" } }] } },
+      "/v1/operator/tombstone": { post: { summary: "Operator tombstone. Marks a record TOMBSTONE with a reason and hash-linked receipt. Does not delete the record or file. Requires X-Aziel-Operator-Token or operator session.", operationId: "operatorTombstone" } },
+      "/v1/operator/tombstone/batch": { post: { summary: "Operator batch tombstone. Body {record_ids} and/or {probes:true} and/or {damaged:true}. Known stray probes and damaged/unreadable/hash-mismatch files can be moved off the main shelf without deletion.", operationId: "operatorTombstoneBatch" } },
+      "/v1/operator/tombstone/scan": { get: { summary: "Operator scan of stray probe records and damaged files (unreadable, empty, hash mismatch, HASH_UNVERIFIED). Does not write.", operationId: "operatorTombstoneScan" } },
       "/v1/products": { get: { summary: "Plane A UI products on this Worker: azcorpus (Corpus / Lamb Lens) and azlibrary (royal-purple Aziel Library). Cap-7 names inherit design_of this hub; resolves_to_hub: false. Anyone may download both. azlibrary upload uses X-Aziel-Operator-Token on the live hub only.", operationId: "websiteProducts" } },
       "/v1/design-pack": { get: { summary: "Index of Cap-7 design+content packs. Each entry has design_of, resolves_to_hub: false, tip + pack hashes. Plane A UI for azcorpus/azlibrary stays on this Worker. Sister hubs remain azieleliab.com, godlock.uk, hedidntjump.com, furnaceisntfree.com, timetounsealthebook.net. Cap-7 is not an ICANN registration.", operationId: "designPackIndex" } },
       "/v1/design-pack/{slug}": { get: { summary: "One Cap-7 website design+content pack (azcorpus, azlibrary, …). design_of a hub. resolves_to_hub: false. Includes mesh_pull hash-verify steps. Pull-only cold copy. Not live public DNS. CROSS-NETWORK-SURVIVAL.", operationId: "designPack", parameters: [{ name: "slug", in: "path", required: true, schema: { type: "string" } }] } },
@@ -902,6 +908,10 @@ export async function handleRuntimeApi(request, url, env, ctx) {
     const rec = await receiptForMediaRun(env, runId);
     if (!rec) return json({ error: "not found" }, 404);
     return json({ ok: true, ...rec, limitation: LIMITATION });
+  }
+  if (path.startsWith("/v1/tombstone") || path.startsWith("/v1/operator/tombstone")) {
+    const stone = await handleTombstoneApi(request, url, env, null);
+    if (stone) return stone;
   }
   if (path.startsWith("/v1/operator/")) {
     const op = await handleOperatorIngestApi(request, url, env, null);

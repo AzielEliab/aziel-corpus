@@ -234,12 +234,12 @@ export async function persistReview(env, { recordId, library, sha256, title, cre
   const combined = triad && triad.combined != null ? triad.combined : null;
   try {
     await env.DB.prepare(
-      "UPDATE records SET quarantine_status=?, review_json=?, bayesian_posterior=?, triad_combined=? WHERE record_id=?"
+      "UPDATE records SET quarantine_status=?, review_json=?, bayesian_posterior=?, triad_combined=? WHERE record_id=? AND UPPER(IFNULL(quarantine_status,'')) <> 'TOMBSTONE'"
     ).bind(qStatus, reviewJson, posterior, combined, recordId).run();
   } catch {
     try {
       await env.DB.prepare(
-        "UPDATE records SET quarantine_status=?, review_json=?, bayesian_posterior=? WHERE record_id=?"
+        "UPDATE records SET quarantine_status=?, review_json=?, bayesian_posterior=? WHERE record_id=? AND UPPER(IFNULL(quarantine_status,'')) <> 'TOMBSTONE'"
       ).bind(qStatus, reviewJson, posterior, recordId).run();
     } catch { /* schema */ }
   }

@@ -1175,7 +1175,9 @@ function docCards(rows, state = {}, path = "/") {
         .join("");
       const extra = [domainChips, subjectChips, keywordChips].filter(Boolean).join("");
       const q = String(r.quarantine_status || "").toUpperCase();
-      const qBadge = q === "POISON_SUSPECT" || q === "QUARANTINE"
+      const qBadge = q === "TOMBSTONE"
+        ? `<span class="q-badge stop">Tombstone</span>`
+        : q === "POISON_SUSPECT" || q === "QUARANTINE"
         ? `<span class="q-badge stop">Quarantine</span>`
         : q === "OPERATOR_FLAG" || q === "FLAGGED"
           ? `<span class="q-badge slow">Flagged</span>`
