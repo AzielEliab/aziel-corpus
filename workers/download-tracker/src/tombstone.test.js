@@ -12,12 +12,14 @@ import {
   tombstoneRecord,
 } from "./tombstone.js";
 import { digestBytes } from "./library.js";
+import { persistReview } from "./review-store.js";
+import { TRIAD_SCHEMA } from "./review.js";
 import worker from "./index.js";
 
 const HOST = "https://www.azielcorpuslibrary.net";
 const TOKEN = "test-operator-token";
 
-function tombEnv(seed = []) {
+function tombEnv(seed = [], { failStatusUpdate = false } = {}) {
   const records = seed.map((row) => ({ quarantine_status: "CLEAR", ...row }));
   const tombstones = [];
   const ledger = [];
@@ -72,8 +74,14 @@ function tombEnv(seed = []) {
               return { success: true };
             }
             if (/UPDATE records SET quarantine_status/i.test(text)) {
-              const rec = records.find((r) => r.record_id === self.binds[1]);
-              if (rec) rec.quarantine_status = self.binds[0];
+              if (failStatusUpdate) throw new Error("status update failed");
+              const reviewWrite = /review_json/i.test(text);
+              const recordId = reviewWrite ? self.binds[self.binds.length - 1] : self.binds[1];
+              const rec = records.find((r) => r.record_id === recordId);
+              if (rec && !(reviewWrite && /TOMBSTONE/i.test(text) && String(rec.quarantine_status || "").toUpperCase() === "TOMBSTONE")) {
+                rec.quarantine_status = self.binds[0];
+                if (reviewWrite) rec.review_json = self.binds[1];
+              }
               return { success: true };
             }
             if (/UPDATE records SET chain_tip/i.test(text)) return { success: true };
@@ -335,6 +343,72 @@ test("scan finds probe and damaged candidates; batch tombstones them", async () 
   assert.equal(env.store.records.find((r) => r.record_id === "AZDOC-DAMAGE0001").quarantine_status, "TOMBSTONE");
   assert.equal(env.store.records.find((r) => r.record_id === "AZDOC-CLEAR00001").quarantine_status, "CLEAR");
   assert.equal(env.store.records.length, 3);
+});
+
+test("forced persistReview cannot overwrite TOMBSTONE with CLEAR", async () => {
+  const env = tombEnv(probeSeed());
+  const stone = await tombstoneRecord(env, {
+    recordId: "AZDOC-3A5913CC4F16",
+    reason: "stray probe",
+    kind: "probe",
+    signed: { user_id: "master", role: "superadmin" },
+  });
+  assert.equal(stone.ok, true);
+  const sha = "2f183a4e64493af3f377f745eda502363cd3e7ef6e4d266d444758de0a85fcc8";
+  await persistReview(env, {
+    recordId: "AZDOC-3A5913CC4F16",
+    library: "corpus",
+    sha256: sha,
+    title: "probe",
+    createdBy: "recalibrate",
+    event: "recalibrate_v3",
+    structure: { ok: true, files: [] },
+    review: {
+      quarantine_status: "CLEAR",
+      bayesian: { posterior: 0.5 },
+      triad: {
+        schema: TRIAD_SCHEMA,
+        ready: true,
+        combined: 0.5,
+        triad_cycle_mean: 0.5,
+        public_score: "triad_cycle_mean",
+        triad_raw: 0.5,
+        frozen_to: sha,
+      },
+    },
+  });
+  assert.equal(env.store.records.find((r) => r.record_id === "AZDOC-3A5913CC4F16").quarantine_status, "TOMBSTONE");
+});
+
+test("failed records status update returns non-ok instead of success", async () => {
+  const env = tombEnv(probeSeed(), { failStatusUpdate: true });
+  const result = await tombstoneRecord(env, {
+    recordId: "AZDOC-3A5913CC4F16",
+    reason: "stray probe",
+    kind: "probe",
+    signed: { user_id: "master", role: "superadmin" },
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /quarantine_status/);
+  assert.notEqual(env.store.records.find((r) => r.record_id === "AZDOC-3A5913CC4F16").quarantine_status, "TOMBSTONE");
+  const url = new URL(HOST + "/v1/operator/tombstone");
+  const res = await handleTombstoneApi(
+    new Request(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Aziel-Operator-Token": TOKEN },
+      body: JSON.stringify({ record_id: "AZDOC-CLEAR00001", reason: "operator tombstone" }),
+    }),
+    url,
+    env,
+    null
+  );
+  assert.equal(res.status, 500);
+  const body = await res.json();
+  assert.equal(body.ok, false);
+});
+
+test("sitemapRecordsXml fails closed when the tombstone gate cannot run", async () => {
+  await assert.rejects(() => sitemapRecordsXml({}), (err) => err && err.code === "RSS_GATE_UNAVAILABLE");
 });
 
 test("PUT PATCH DELETE stay rejected on tombstone routes", async () => {

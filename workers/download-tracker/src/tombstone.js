@@ -368,8 +368,15 @@ export async function tombstoneRecord(env, { recordId, reason, kind, signed, req
   };
   let ledger = null;
   let doc = null;
-  try { ledger = await appendLedger(env, TOMBSTONE_ACTION, payload); } catch { ledger = null; }
-  try { doc = await appendDocumentLedger(env, id, TOMBSTONE_ACTION, payload); } catch { doc = null; }
+  const warnings = [];
+  try { ledger = await appendLedger(env, TOMBSTONE_ACTION, payload); } catch (err) {
+    ledger = null;
+    warnings.push("ledger append failed: " + String((err && err.message) || err || "unknown"));
+  }
+  try { doc = await appendDocumentLedger(env, id, TOMBSTONE_ACTION, payload); } catch (err) {
+    doc = null;
+    warnings.push("document chain append failed: " + String((err && err.message) || err || "unknown"));
+  }
   await env.DB.prepare(
     "INSERT INTO tombstones(tombstone_id, record_id, reason, kind, created_utc, created_by, ledger_entry_hash, document_entry_hash, never_delete) VALUES(?,?,?,?,?,?,?,?,1)"
   ).bind(
@@ -382,11 +389,16 @@ export async function tombstoneRecord(env, { recordId, reason, kind, signed, req
     (ledger && ledger.entry_hash) || null,
     (doc && doc.entry_hash) || null
   ).run();
+  let statusError = null;
   try {
     await env.DB.prepare("UPDATE records SET quarantine_status=? WHERE record_id=?").bind(TOMBSTONE_STATUS, id).run();
-  } catch { /* status column */ }
-  return {
-    ok: true,
+  } catch (err) {
+    statusError = err;
+  }
+  const after = await loadRecord(env, id);
+  const stuck = String((after && after.quarantine_status) || "").toUpperCase() === TOMBSTONE_STATUS;
+  const result = {
+    ok: stuck,
     idempotent: false,
     never_delete: true,
     append_only: true,
@@ -400,7 +412,27 @@ export async function tombstoneRecord(env, { recordId, reason, kind, signed, req
     href: "/tombstone/" + id,
     record_href: "/record/" + id,
     file_kept: true,
+    quarantine_status: (after && after.quarantine_status) || null,
   };
+  if (warnings.length) result.warnings = warnings;
+  if (!stuck) {
+    result.error = statusError
+      ? ("quarantine_status update failed: " + String((statusError && statusError.message) || statusError))
+      : "quarantine_status did not stick as TOMBSTONE";
+  }
+  return result;
+}
+
+async function refreshPackedShelf(env) {
+  try {
+    await refreshPackedIndex(env);
+    return { index_refreshed: true };
+  } catch (err) {
+    return {
+      index_refreshed: false,
+      warning: "packed library index refresh failed: " + String((err && err.message) || err || "unknown"),
+    };
+  }
 }
 
 export async function tombstoneBatch(env, { recordIds, probes, damaged, reason, signed, request } = {}) {
@@ -432,9 +464,9 @@ export async function tombstoneBatch(env, { recordIds, probes, damaged, reason, 
       results.push({ ok: false, record_id: id, error: err && err.message ? err.message : "tombstone failed" });
     }
   }
-  try { await refreshPackedIndex(env); } catch { /* packed refresh best-effort */ }
+  const packed = await refreshPackedShelf(env);
   const index = await refreshTombstoneIndex(env);
-  return {
+  const out = {
     ok: results.every((r) => r.ok),
     never_delete: true,
     append_only: true,
@@ -442,7 +474,10 @@ export async function tombstoneBatch(env, { recordIds, probes, damaged, reason, 
     tombstoned: results.filter((r) => r.ok).length,
     results,
     index_count: index.count,
+    index_refreshed: packed.index_refreshed,
   };
+  if (packed.warning) out.warnings = [packed.warning];
+  return out;
 }
 
 export async function findTombstonedPaper(env, shelf, slug) {
@@ -630,9 +665,11 @@ export async function handleTombstoneApi(request, url, env, signed) {
         signed,
         request,
       });
-      try { await refreshPackedIndex(env); } catch { /* packed */ }
+      const packed = await refreshPackedShelf(env);
       await refreshTombstoneIndex(env);
-      return json(result);
+      result.index_refreshed = packed.index_refreshed;
+      if (packed.warning) result.warnings = [...(result.warnings || []), packed.warning];
+      return json(result, result.ok ? 200 : 500);
     } catch (err) {
       return json({ error: err && err.message ? err.message : "tombstone failed" }, err && err.status ? err.status : 400);
     }
@@ -665,7 +702,7 @@ export async function handleTombstonePages(request, url, env, signed, page, page
     const fields = await parseTombstoneBody(request);
     try {
       if (fields.probes || fields.damaged || fields.batch) {
-        await tombstoneBatch(env, {
+        const batch = await tombstoneBatch(env, {
           recordIds: fields.record_ids,
           probes: !!fields.probes,
           damaged: !!fields.damaged,
@@ -673,16 +710,44 @@ export async function handleTombstonePages(request, url, env, signed, page, page
           signed,
           request,
         });
+        if (!batch.ok || batch.index_refreshed === false) {
+          const scan = await scanTombstoneCandidates(env);
+          const body = tombstoneIndexBody({
+            index: await readTombstoneIndex(env),
+            signed,
+            operator,
+            scan,
+            error: batch.ok ? "" : "One or more records did not tombstone.",
+            notice: batch.index_refreshed === false ? ((batch.warnings && batch.warnings[0]) || "Packed library index refresh failed.") : "",
+          });
+          return pageHtml(page("Tombstone shelf", body, { signed, path: "/tombstone", kind: "tombstone" }), { status: batch.ok ? 200 : 500, cacheControl: "no-store" });
+        }
       } else {
-        await tombstoneRecord(env, {
+        const one = await tombstoneRecord(env, {
           recordId: fields.record_id,
           reason: fields.reason || "operator tombstone",
           kind: fields.kind,
           signed,
           request,
         });
-        try { await refreshPackedIndex(env); } catch { /* packed */ }
+        if (!one.ok) {
+          const err = new Error(one.error || "tombstone status did not stick");
+          err.status = 500;
+          throw err;
+        }
+        const packed = await refreshPackedShelf(env);
         await refreshTombstoneIndex(env);
+        if (!packed.index_refreshed) {
+          const scan = await scanTombstoneCandidates(env);
+          const body = tombstoneIndexBody({
+            index: await readTombstoneIndex(env),
+            signed,
+            operator,
+            scan,
+            notice: packed.warning || "Packed library index refresh failed.",
+          });
+          return pageHtml(page("Tombstone shelf", body, { signed, path: "/tombstone", kind: "tombstone" }), { cacheControl: "no-store" });
+        }
       }
       return new Response(null, { status: 303, headers: { Location: "/tombstone", "Cache-Control": "no-store" } });
     } catch (err) {

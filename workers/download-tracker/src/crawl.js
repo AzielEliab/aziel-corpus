@@ -885,8 +885,7 @@ function pushRecordLocs(rows, rec, { aliasJson = false } = {}) {
 export async function sitemapRecordsXml(env) {
   const rows = [];
   const recs = await collectSitemapRecords(env);
-  let blocked = new Set();
-  try { blocked = await feedBlockedIds(env); } catch { blocked = new Set(); }
+  const blocked = await feedBlockedIds(env);
   for (const r of recs) {
     if (feedRowBlocked(r) || blocked.has(String(r.record_id || ""))) continue;
     pushRecordLocs(rows, r, { aliasJson: true });
@@ -1179,8 +1178,7 @@ export async function sitemapXml(env) {
   try {
     const recs = await collectSitemapRecords(env);
     newestRssDay = newestUploadDay(recs);
-    let blocked = new Set();
-    try { blocked = await feedBlockedIds(env); } catch { blocked = new Set(); }
+    const blocked = await feedBlockedIds(env);
     for (const r of recs) {
       if (feedRowBlocked(r) || blocked.has(String(r.record_id || ""))) continue;
       pushRecordLocs(rows, r);
@@ -1188,7 +1186,8 @@ export async function sitemapXml(env) {
   } catch (e) {
     // A quota-starved sitemap with no records would tell crawlers every record is gone. 503 instead.
     rethrowIfQuota(e, "sitemap.xml");
-    /* sitemap still lists static routes */
+    // Fail closed: if the hidden/tombstone gate cannot run, omit record URLs rather than leak them.
+    if (!(e && e.code === "RSS_GATE_UNAVAILABLE")) throw e;
   }
   if (newestRssDay) {
     for (const row of rows) {

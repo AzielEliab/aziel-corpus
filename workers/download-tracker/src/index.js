@@ -847,7 +847,29 @@ async function handleFetch(request, env, ctx) {
       return crawlResponse(request, sitemapIndexXml(), MIME.xml, { "Cache-Control": SEO_CACHE_CONTROL, "Last-Modified": new Date().toUTCString(), ...corsHeaders() });
     }
     if (isReadMethod(request.method) && crawlPath === "/sitemap-records.xml") {
-      const xml = await sitemapRecordsXml(env);
+      let xml;
+      try {
+        xml = await sitemapRecordsXml(env);
+      } catch (e) {
+        if (isQuotaError(e) || isTransientOverload(e)) throw e;
+        if (e && e.code === "RSS_GATE_UNAVAILABLE") {
+          return new Response(JSON.stringify({
+            ok: false,
+            error: "temporarily unavailable: record sitemap shelf check failed",
+            code: "RSS_GATE_UNAVAILABLE",
+            author: "Aziel Eliab",
+          }, null, 2), {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json; charset=utf-8",
+              "Retry-After": "30",
+              "Cache-Control": "no-store",
+              ...corsHeaders(),
+            },
+          });
+        }
+        throw e;
+      }
       return crawlResponse(request, xml, MIME.xml, { "Cache-Control": SEO_CACHE_CONTROL, "Last-Modified": new Date().toUTCString(), ...corsHeaders() });
     }
     if (isReadMethod(request.method) && (crawlPath === "/mcp.json" || crawlPath === "/.well-known/mcp.json")) {

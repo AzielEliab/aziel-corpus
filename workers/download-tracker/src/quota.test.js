@@ -119,14 +119,15 @@ test("sitemap-records answers 503 (not an empty sitemap) when D1 is over quota a
   assert.equal(rss.status, 503);
 });
 
-test("sitemap-records still lists packed ids when only D1 is over quota", async () => {
+test("sitemap-records 503s when D1 is over quota so tombstoned packed ids cannot leak", async () => {
   const packed = packedWith(3);
   const env = { DOWNLOADS: memoryKv({ [LIBRARY_INDEX_KEY]: JSON.stringify(packed) }), DB: d1({ error: D1_LIMIT }) };
   const res = await get(env, "/sitemap-records.xml");
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 503);
+  assert.ok(Number(res.headers.get("Retry-After")) >= 60);
   const xml = await res.text();
-  assert.match(xml, /AZDOC-Q0/);
-  assert.match(xml, /AZDOC-Q2/);
+  assert.doesNotMatch(xml, /AZDOC-Q0/);
+  assert.doesNotMatch(xml, /AZDOC-Q2/);
   const rss = await get(env, "/rss.xml");
   assert.equal(rss.status, 503);
   assert.ok(Number(rss.headers.get("Retry-After")) >= 60);
